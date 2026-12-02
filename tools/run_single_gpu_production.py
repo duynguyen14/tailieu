@@ -221,6 +221,9 @@ def main() -> None:
                 f"Python not found: {service.command[0]}; edit its SINGLE_GPU_*_PYTHON setting"
             )
         with socket.socket() as listener:
+            # Recently stopped HTTP services leave TIME_WAIT connections. They
+            # must not be mistaken for another listening service during restart.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", service.port))
     info = gpu_info(index)
     needed = info["total_mib"] * float(env.get("VLLM_GPU_MEMORY_UTILIZATION", "0.40")) + 4096
