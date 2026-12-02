@@ -21,6 +21,10 @@ Frontend
 
 Seal detection is not loaded by either service.
 
+For a native Linux trial that puts OCR, MRZ recognition and vLLM on one RTX 3090,
+see [the single-GPU profile and benchmark guide](single_gpu_benchmark.md).
+It uses separate trial ports and does not require Docker or changes to `.env`.
+
 ## Required model artifacts
 
 ```text

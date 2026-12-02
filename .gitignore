@@ -1,5 +1,17 @@
 .env
-.venv/
+.env.*
+!.env.example
+.venv*/
+
+# Separate CPU repository and workstation-only files are not part of tailieu.
+/cpu_only/
+/.idea/
+/.codex-attachments/
+
+# Runtime logs and process IDs stay on the deployment machine.
+logs/
+*.log
+*.pid
 __pycache__/
 *.py[cod]
 .pytest_cache/
