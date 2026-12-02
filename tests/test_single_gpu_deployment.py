@@ -51,6 +51,15 @@ def test_readiness_stops_immediately_when_child_exits():
         wait_ready(Service("ocr", [], 28001, "/readiness"), Exited(), 10)
 
 
+def test_public_binding_exposes_only_the_api():
+    services, _ = build_plan({"SINGLE_GPU_API_HOST": "0.0.0.0"})
+    for service in services:
+        host = service.command[service.command.index("--host") + 1]
+        assert host == ("0.0.0.0" if service.name == "api" else "127.0.0.1")
+    with pytest.raises(ValueError, match="SINGLE_GPU_API_HOST"):
+        build_plan({"SINGLE_GPU_API_HOST": "untrusted-host"})
+
+
 def test_summary_does_not_count_busy_or_invalid_json_as_success():
     rows = [
         {"status": 200, "valid_debug_schema": True, "client_ms": 100},

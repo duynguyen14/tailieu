@@ -48,6 +48,9 @@ def build_plan(env: dict[str, str]) -> tuple[list[Service], dict[str, str]]:
     max_seqs = integer(env, "VLLM_MAX_NUM_SEQS", 4, 1024)
     max_len = integer(env, "VLLM_MAX_MODEL_LEN", 8192, 131072)
     api_prefix = "/" + env.get("API_PREFIX", "/api/v1").strip("/")
+    api_host = env.get("SINGLE_GPU_API_HOST", "127.0.0.1").strip()
+    if api_host not in {"127.0.0.1", "0.0.0.0"}:
+        raise ValueError("SINGLE_GPU_API_HOST must be 127.0.0.1 or 0.0.0.0")
     model = env.get("PRODUCTION_STUDENT_MODEL_DIR") or str(
         ROOT / "output/student_extractor_qwen3_1_7b_augmented_v9/merged_model"
     )
@@ -120,7 +123,7 @@ def build_plan(env: dict[str, str]) -> tuple[list[Service], dict[str, str]]:
                 "uvicorn",
                 module,
                 "--host",
-                "127.0.0.1",
+                api_host if name == "api" else "127.0.0.1",
                 "--port",
                 str(ports[name]),
                 "--workers",

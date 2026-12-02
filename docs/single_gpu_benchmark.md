@@ -58,6 +58,12 @@ and `28002` (public API running on loopback for local benchmarking). Existing
 ports `8001/8002/8005/8007` and CPU ports `18001/18002/18007` are unchanged.
 The launcher refuses an occupied trial port and NEVER kills its owner.
 
+To replace an existing public deployment after a successful trial, set the four
+profile ports to `8007/8001/8005/8002` respectively and set
+`SINGLE_GPU_API_HOST=0.0.0.0`. Only the public API will bind externally; OCR,
+MRZ and vLLM remain loopback-only. Stop the existing services owning those
+ports during the maintenance window before starting the replacement.
+
 **Different ports do not free VRAM.** If production already occupies the selected
 card, choose another available 3090 or arrange a maintenance window to stop its
 GPU services first. The launcher does not stop existing workloads. Its minimum
