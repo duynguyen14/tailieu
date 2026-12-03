@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import pytest
 
-from tools.predict_kie_ser import decode_bio_entities, model_inputs_to_device
+from tools.predict_kie_ser import decode_bio_entities, model_inputs_to_device, scored_label_runs
+
+
+def test_prediction_scoring_never_treats_unknown_placeholders_as_o():
+    p,r=scored_label_runs([1,99,1],[1,0,1],[True,False,True])
+    assert p==[[1],[1]] and r==[[1],[1]]
+    assert scored_label_runs([1,2],[1,2])==([[1,2]],[[1,2]])
+    with pytest.raises(ValueError,match="supervision_mask"):
+        scored_label_runs([1],[1],[1])
 
 
 class FakeTensor:

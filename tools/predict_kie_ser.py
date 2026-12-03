@@ -353,6 +353,25 @@ def _percentile(values: list[float], ratio: float) -> float:
     return ordered[index]
 
 
+def scored_label_runs(predictions, references, mask=None):
+    """Keep unknown word gaps out of scoring without joining adjacent entities."""
+    if len(predictions) != len(references):
+        raise ValueError("Prediction/reference lengths differ.")
+    if mask is None:
+        return [predictions], [references]
+    if len(mask) != len(references) or any(type(v) is not bool for v in mask):
+        raise ValueError("supervision_mask must contain one boolean per word.")
+    pred_runs, ref_runs, pr, rr = [], [], [], []
+    for pred, ref, known in zip(predictions, references, mask, strict=True):
+        if known:
+            pr.append(pred); rr.append(ref)
+        elif rr:
+            pred_runs.append(pr); ref_runs.append(rr); pr, rr = [], []
+    if rr:
+        pred_runs.append(pr); ref_runs.append(rr)
+    return pred_runs, ref_runs
+
+
 def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.limit < 0:
         raise ValueError("--limit cannot be negative.")
@@ -391,6 +410,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     latencies: list[float] = []
     true_sequences: list[list[int]] = []
     predicted_sequences: list[list[int]] = []
+    unknown_words = unknown_non_o = total_words = 0
+    partial_supervision = any(r.get("supervision_mask") is not None for r in records)
     label_to_id = {label: index for index, label in predictor.id_to_label.items()}
     with output_file.open("w", encoding="utf-8", newline="\n") as handle:
         for position, record in enumerate(records, start=1):
@@ -418,6 +439,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "page_id": record.get("page_id"),
                 "page_number": record.get("page_number"),
                 "predicted_labels": labels,
+                "words": words,
                 "word_confidences": confidences,
                 "entities": [entity.__dict__ for entity in entities],
                 "chunks": chunks,
@@ -425,8 +447,15 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             }
             if isinstance(record.get("labels"), list):
                 payload["true_labels"] = record["labels"]
-                true_sequences.append([label_to_id[label] for label in record["labels"]])
-                predicted_sequences.append([label_to_id[label] for label in labels])
+                mask = record.get("supervision_mask")
+                pr, rr = scored_label_runs([label_to_id[label] for label in labels],
+                    [label_to_id[label] for label in record["labels"]], mask)
+                true_sequences.extend(rr); predicted_sequences.extend(pr)
+                if mask is not None:
+                    payload["supervision_mask"] = mask
+                    unknown_words += sum(not v for v in mask)
+                    unknown_non_o += sum(not v and label != "O" for v,label in zip(mask,labels,strict=True))
+            total_words += len(words)
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
             latencies.append(latency_ms)
             print(
@@ -457,6 +486,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         },
         "metrics": metrics,
         "predictions": str(output_file),
+        "evaluation_scope": "ANNOTATED_REGIONS_ONLY_NOT_END_TO_END" if partial_supervision else "EXPORTED_LABEL_SCOPE",
+        "scored_word_fraction": (total_words-unknown_words)/total_words if total_words else 0.,
+        "unknown_word_diagnostic": {"unknown_words":unknown_words,
+             "predicted_non_o_on_unknown_words":unknown_non_o,
+             "note":"This count is not a false-positive rate: those word labels are unknown."},
     }
     summary_file = output_file.with_suffix(".summary.json")
     summary_file.write_text(
