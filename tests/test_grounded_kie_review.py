@@ -552,3 +552,70 @@ def test_sql_server_review_tables_preserve_unicode_and_versions():
     assert "UNIQUE (base_record_id, version)" in ddl
     head = str(CreateTable(KieGroundedReviewHead.__table__).compile(dialect=mssql.dialect()))
     assert "PRIMARY KEY (base_record_id)" in head
+
+
+def test_approved_export_uses_a_sql_server_compatible_boolean_filter(tmp_path):
+    from sqlalchemy import event
+    from sqlalchemy.dialects import mssql
+
+    with client_fixture(tmp_path) as (client, record):
+        statements = []
+
+        def capture(connection, clause, multiparams, params, execution_options):
+            statements.append(clause)
+
+        engine = client.app.state.database.engine
+        event.listen(engine, "before_execute", capture)
+        try:
+            response = client.get(PREFIX + "/batches/batch/approved.jsonl")
+        finally:
+            event.remove(engine, "before_execute", capture)
+        assert response.status_code == 200
+        sql = [
+            str(statement.compile(dialect=mssql.dialect()))
+            for statement in statements
+            if "training_eligible" in str(statement)
+        ]
+        assert len(sql) == 1
+        assert "training_eligible = 1" in sql[0]
+        assert "IS 1" not in sql[0]
+
+
+@pytest.mark.parametrize("identity_status", ["UNRESOLVED", "CONFIRMED"])
+def test_descriptive_person_anchor_never_fabricates_a_confirmed_identity(tmp_path, identity_status):
+    with client_fixture(tmp_path) as (client, record):
+        record["taxonomy_version"] = "unit-test-person-reference"
+        record["task"]["entity_labels"].append("PERSON_REFERENCE")
+        record["annotation"]["entities"][1]["labels"] = ["PERSON_REFERENCE"]
+        record["annotation"]["subjects"][2]["identity_status"] = identity_status
+        record["annotation"]["relations"] = [
+            r for r in record["annotation"]["relations"] if r["entity_id"] != "other"
+        ]
+        # The taxonomy belongs to the immutable source proposal, not to editable annotation.
+        proposal = copy.deepcopy(record)
+        proposal["annotation"]["subjects"][2]["identity_status"] = "UNRESOLVED"
+        with client.app.state.database.session() as session:
+            session.get(KieGroundedRecord, "proposal").payload_json = json.dumps(proposal)
+        response = post(client, record)
+        if identity_status == "CONFIRMED":
+            assert response.status_code == 422
+            assert client.get(PREFIX + "/records/proposal").json()["version"] == 0
+        else:
+            assert response.status_code == 200
+            draft = response.json()
+            assert "IDENTITY_UNRESOLVED" in draft["issues"]
+            approved = post(
+                client, draft["record"], version=1, action="APPROVED",
+                acknowledged_issues=draft["issues"],
+            )
+            assert approved.status_code == 200
+            assert approved.json()["training_eligible"] is False
+            assert client.get(PREFIX + "/batches/batch/approved.jsonl").text == ""
+
+
+def test_gender_alone_cannot_anchor_an_unnamed_applicant(tmp_path):
+    with client_fixture(tmp_path) as (client, record):
+        person = record["annotation"]["subjects"][2]
+        person["anchor_entity_ids"] = ["gender"]
+        person["identity_status"] = "UNRESOLVED"
+        assert post(client, record).status_code == 422

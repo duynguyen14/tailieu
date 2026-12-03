@@ -31,6 +31,7 @@ class SerRecord:
     words: list[str]
     boxes: list[list[int]]
     labels: list[str]
+    supervision_mask: list[bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +243,13 @@ def read_ser_records(
                 for index, box in enumerate(boxes)
             ]
             normalized_labels = [str(label).strip() for label in labels]
+            supervision_mask = payload.get("supervision_mask")
+            if supervision_mask is not None and (
+                not isinstance(supervision_mask, list)
+                or len(supervision_mask) != len(words)
+                or any(type(value) is not bool for value in supervision_mask)
+            ):
+                raise ValueError(f"{context} supervision_mask must contain one boolean per word")
             unknown = sorted(set(normalized_labels) - allowed_labels)
             if unknown:
                 raise ValueError(
@@ -282,6 +290,7 @@ def read_ser_records(
                     words=normalized_words,
                     boxes=normalized_boxes,
                     labels=normalized_labels,
+                    supervision_mask=supervision_mask,
                 )
             )
     return records
@@ -339,7 +348,8 @@ def validate_dataset(
     if not counts["train"] or not counts["val"] or not counts["test"]:
         raise RuntimeError(f"SER train/val/test splits must be non-empty: {counts}")
     train_types = _entity_types(
-        label for record in records_by_split["train"] for label in record.labels
+        label for record in records_by_split["train"] for i, label in enumerate(record.labels)
+        if record.supervision_mask is None or record.supervision_mask[i]
     )
     all_types = _entity_types(labels)
     missing_train_types = sorted(all_types - train_types)
@@ -585,7 +595,9 @@ def _encode_records(
                 images=image.convert("RGB"),
                 text=record.words,
                 boxes=record.boxes,
-                word_labels=[label_to_id[label] for label in record.labels],
+                word_labels=[label_to_id[label] if record.supervision_mask is None
+                             or record.supervision_mask[i] else -100
+                             for i, label in enumerate(record.labels)],
                 padding="max_length",
                 truncation=True,
                 max_length=maximum_length,
@@ -623,6 +635,10 @@ def _encode_records(
                 if first_label.startswith("I-"):
                     beginning_label = f"B-{first_label[2:]}"
                     item["labels"][first_position] = label_to_id[beginning_label]
+            else:
+                # All-unknown windows produce NaN cross-entropy and carry no
+                # supervision. Source words are still counted for coverage.
+                continue
             items.append(item)
             chunk_metadata.append((record_index, word_ids))
         included_words = page_word_ids
@@ -648,6 +664,7 @@ def _write_test_predictions(
     predictions: Sequence[Sequence[int]],
     references: Sequence[Sequence[int]],
     id_to_label: dict[int, str],
+    include_unscored: bool = False,
 ) -> None:
     predicted_by_record: list[dict[int, str]] = [{} for _ in records]
     true_by_record: list[dict[int, str]] = [{} for _ in records]
@@ -655,19 +672,18 @@ def _write_test_predictions(
         chunk_metadata, predictions, references
     ):
         for position, word_id in enumerate(word_ids):
-            if word_id is None or int(reference_row[position]) == -100:
+            if word_id is None or (int(reference_row[position]) == -100 and not include_unscored):
                 continue
             predicted_by_record[record_index].setdefault(
                 word_id, id_to_label[int(predicted_row[position])]
             )
-            true_by_record[record_index].setdefault(
-                word_id, id_to_label[int(reference_row[position])]
-            )
+            if int(reference_row[position]) != -100:
+                true_by_record[record_index].setdefault(word_id, id_to_label[int(reference_row[position])])
     with path.open("w", encoding="utf-8", newline="\n") as handle:
         for record_index, record in enumerate(records):
             predicted_by_word = predicted_by_record[record_index]
             true_by_word = true_by_record[record_index]
-            included = sorted(true_by_word)
+            included = sorted(predicted_by_word if include_unscored else true_by_word)
             payload = {
                 "id": record.record_id,
                 "document_id": record.document_id,
@@ -675,12 +691,48 @@ def _write_test_predictions(
                 "page_number": record.page_number,
                 "words": [record.words[word_id] for word_id in included],
                 "boxes": [record.boxes[word_id] for word_id in included],
-                "true_labels": [true_by_word[word_id] for word_id in included],
+                "true_labels": [true_by_word.get(word_id) for word_id in included],
+                "scored_words": [word_id in true_by_word for word_id in included],
                 "predicted_labels": [
                     predicted_by_word[word_id] for word_id in included
                 ],
             }
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def masked_word_metrics(predictions, references, *, records, chunk_metadata, id_to_label):
+    """Score contiguous known word regions without joining across unknown gaps.
+
+    Subword -100 positions are not unknown word boundaries. Reassemble by the
+    processor's word IDs first, then split at explicit word supervision masks.
+    """
+    by_record = [dict() for _ in records]
+    for (index, words), pred, ref in zip(chunk_metadata, predictions, references, strict=True):
+        for pos, word in enumerate(words):
+            if word is not None and int(ref[pos]) != -100:
+                by_record[index].setdefault(word, int(pred[pos]))
+    label_to_id = {label: i for i, label in id_to_label.items()}
+    predicted_runs, reference_runs = [], []
+    known, total = 0, 0
+    for record, predicted in zip(records, by_record, strict=True):
+        pr, rr = [], []
+        total += len(record.words)
+        for i, label in enumerate(record.labels):
+            if record.supervision_mask is not None and not record.supervision_mask[i]:
+                if rr:
+                    predicted_runs.append(pr); reference_runs.append(rr)
+                    pr, rr = [], []
+                continue
+            if i not in predicted:
+                raise RuntimeError("A supervised word was lost during tokenization/chunking.")
+            known += 1
+            pr.append(predicted[i]); rr.append(label_to_id[label])
+        if rr:
+            predicted_runs.append(pr); reference_runs.append(rr)
+    result = calculate_bio_metrics(predicted_runs, reference_runs, id_to_label=id_to_label)
+    result["scored_word_fraction"] = known / total if total else 0.0
+    result["scored_words"] = known
+    return result
 
 
 def run_worker(settings: KieSerTrainSettings) -> None:
@@ -786,12 +838,17 @@ def run_worker(settings: KieSerTrainSettings) -> None:
         if isinstance(logits, tuple):
             logits = logits[0]
         predicted_ids = np.argmax(logits, axis=-1)
+        if any(r.supervision_mask is not None for r in records_by_split[metric_split[0]]):
+            return masked_word_metrics(predicted_ids, evaluation.label_ids,
+                records=records_by_split[metric_split[0]],
+                chunk_metadata=chunk_metadata_by_split[metric_split[0]], id_to_label=id_to_label)
         return calculate_bio_metrics(
             predicted_ids,
             evaluation.label_ids,
             id_to_label=id_to_label,
         )
 
+    metric_split = ["val"]
     options: dict[str, Any] = {
         "output_dir": str(settings.output_path),
         "num_train_epochs": settings.kie_train_epochs,
@@ -867,6 +924,7 @@ def run_worker(settings: KieSerTrainSettings) -> None:
         resume_from_checkpoint=str(checkpoint) if checkpoint else None
     )
     validation_metrics = trainer.evaluate()
+    metric_split[0] = "test"
     test_output = trainer.predict(EncodedDataset(items_by_split["test"]))
     test_logits = test_output.predictions
     if isinstance(test_logits, tuple):
@@ -897,6 +955,11 @@ def run_worker(settings: KieSerTrainSettings) -> None:
             references=test_output.label_ids,
             id_to_label=id_to_label,
         )
+        if any(r.supervision_mask is not None for r in records_by_split["test"]):
+            _write_test_predictions(settings.output_path / "test_predictions_all_words.jsonl",
+                records=records_by_split["test"], chunk_metadata=chunk_metadata_by_split["test"],
+                predictions=test_predictions, references=test_output.label_ids,
+                id_to_label=id_to_label, include_unscored=True)
         training_summary = {
             "created_at": datetime.now(timezone.utc).isoformat(),
             "model_source": model_source,
@@ -918,6 +981,8 @@ def run_worker(settings: KieSerTrainSettings) -> None:
             "train_metrics": train_result.metrics,
             "validation_metrics": validation_metrics,
             "test_metrics": test_output.metrics,
+            "dataset_metadata": json.loads((summary.dataset_dir / "dataset_statistics.json").read_text(encoding="utf-8"))
+                if (summary.dataset_dir / "dataset_statistics.json").exists() else {},
         }
         settings.output_path.mkdir(parents=True, exist_ok=True)
         (settings.output_path / "training_summary.json").write_text(

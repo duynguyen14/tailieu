@@ -79,12 +79,19 @@ def validate_record(record: dict, *, catalog_path: Path | None = None) -> list[s
         )
         if subject["kind"] == "APPLICANT":
             _require(bool(subject["anchor_entity_ids"]), "Applicant needs a source anchor.")
+            anchor_labels = {
+                label
+                for anchor in subject["anchor_entity_ids"]
+                for label in entities[anchor]["labels"]
+            }
             _require(
-                any(
-                    set(entities[a]["labels"]) & {"FULL_NAME", "PASSPORT_NUMBER"}
-                    for a in subject["anchor_entity_ids"]
+                bool(anchor_labels & {"FULL_NAME", "PASSPORT_NUMBER"})
+                or (
+                    subject["identity_status"] == "UNRESOLVED"
+                    and "PERSON_REFERENCE" in anchor_labels
                 ),
-                "Applicant needs a name or passport anchor.",
+                "Applicant needs a name/passport anchor, or an explicit PERSON_REFERENCE "
+                "with identity_status UNRESOLVED. A descriptive reference cannot confirm identity.",
             )
     issues = set()
     physical = set()
@@ -312,9 +319,16 @@ def validate_record(record: dict, *, catalog_path: Path | None = None) -> list[s
             set(warning["related_ids"]) <= set(entities) | set(subjects) | relation_ids,
             "Unknown warning reference.",
         )
-        if warning["code"] in {
+        warning_code = warning["code"]
+        # Some proposals already store the public issue prefix. Preserve every
+        # explicit source-attention warning, without silently losing it or
+        # adding the prefix a second time.
+        if warning_code.startswith("SOURCE_REQUIRES_ATTENTION:"):
+            issues.add(warning_code)
+        elif warning_code in {
             "SOURCE_EXCLUDES_ISSUE_DATE",
             "SOURCE_OCR_NAME_ERRORS",
+            "SOURCE_OCR_PASSPORT_ERROR",
             "RECONSTRUCTED_TABLE_ROW_SHIFT",
             "CONTRADICTORY_HONORIFIC",
         }:

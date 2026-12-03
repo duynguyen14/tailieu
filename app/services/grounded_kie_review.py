@@ -7,7 +7,7 @@ import mimetypes
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from app.db.database import Database
@@ -383,7 +383,7 @@ class GroundedKieReviewService:
                 .where(
                     KieGroundedRecord.batch_id == batch_id,
                     KieGroundedReviewRevision.status == "APPROVED",
-                    KieGroundedReviewRevision.training_eligible.is_(True),
+                    KieGroundedReviewRevision.training_eligible == true(),
                 )
                 .order_by(KieGroundedRecord.id)
             ).all()
