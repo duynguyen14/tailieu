@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.annotation_routes import router as annotation_router
+from app.api.grounded_kie_review_routes import router as grounded_kie_review_router
 from app.api.kie_review_routes import router as kie_review_router
 from app.api.ocr_review_routes import router as ocr_review_router
 from app.api.page_label_audit_routes import router as page_label_audit_router
@@ -23,6 +24,7 @@ from app.core.runtime import resolve_runtime
 from app.db.database import Database
 from app.models.factory import build_model_bundle
 from app.services.annotation import AnnotationService
+from app.services.grounded_kie_review import GroundedKieReviewService
 from app.services.kie_review import KieReviewService
 from app.services.ocr_review import OcrReviewService
 from app.services.page_label_audit import PageLabelAuditService
@@ -84,6 +86,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ocr_review_service=ocr_review_service,
     )
     kie_review_service = KieReviewService(database=database, storage=annotation_storage)
+    grounded_kie_review_service = GroundedKieReviewService(
+        database=database,
+        storage=annotation_storage,
+        catalog_path=Settings.resolve_project_path(settings.production_catalog_path),
+    )
     production_extraction_service = ProductionExtractionService(settings, renderer)
 
     @asynccontextmanager
@@ -137,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.text_reconstruction_review_service = text_reconstruction_review_service
     app.state.teacher_extraction_review_service = teacher_extraction_review_service
     app.state.kie_review_service = kie_review_service
+    app.state.grounded_kie_review_service = grounded_kie_review_service
     app.state.production_extraction_service = production_extraction_service
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(annotation_router, prefix=settings.api_prefix)
@@ -147,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(text_reconstruction_router, prefix=settings.api_prefix)
     app.include_router(teacher_extraction_router, prefix=settings.api_prefix)
     app.include_router(kie_review_router, prefix=settings.api_prefix)
+    app.include_router(grounded_kie_review_router, prefix=settings.api_prefix)
     app.include_router(production_classification_router, prefix=settings.api_prefix)
     app.include_router(production_extraction_router, prefix=settings.api_prefix)
     return app

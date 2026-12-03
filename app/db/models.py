@@ -1109,6 +1109,78 @@ class KieRelationAnnotation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
 
 
+class KieGroundedRecord(Base):
+    """Immutable proposals; also maps the existing manually populated pilot table."""
+
+    __tablename__ = "kie_grounded_annotation_records"
+    __table_args__ = (
+        UniqueConstraint("batch_id", "reconstruction_id", name="UQ_kie_grounded_batch_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("annotation_documents.id"), nullable=False)
+    case_id: Mapped[str] = mapped_column(ForeignKey("document_cases.id"), nullable=False)
+    reconstruction_id: Mapped[str] = mapped_column(
+        ForeignKey("case_text_reconstructions.id"), nullable=False
+    )
+    schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    taxonomy_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    annotation_status: Mapped[str] = mapped_column(String(20), nullable=False)
+    author_kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    author_id: Mapped[str] = mapped_column(Unicode(100), nullable=False)
+    parent_record_id: Mapped[str | None] = mapped_column(
+        ForeignKey("kie_grounded_annotation_records.id")
+    )
+    text_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    ocr_snapshot_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_json: Mapped[str] = mapped_column(Unicode(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class KieGroundedReviewRevision(Base):
+    """Append-only human revisions, separate from immutable assistant proposals."""
+
+    __tablename__ = "kie_grounded_review_revisions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('DRAFT','APPROVED','REJECTED')", name="ck_grounded_revision_status"
+        ),
+        UniqueConstraint("base_record_id", "version", name="uq_grounded_revision_version"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    base_record_id: Mapped[str] = mapped_column(
+        ForeignKey("kie_grounded_annotation_records.id"), index=True
+    )
+    parent_revision_id: Mapped[str | None] = mapped_column(
+        ForeignKey("kie_grounded_review_revisions.id")
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    reviewer: Mapped[str] = mapped_column(Unicode(100), nullable=False)
+    review_note: Mapped[str | None] = mapped_column(Unicode())
+    payload_json: Mapped[str] = mapped_column(Unicode(), nullable=False)
+    acknowledged_issues_json: Mapped[str] = mapped_column(Unicode(), default="[]")
+    training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class KieGroundedReviewHead(Base):
+    """Compare-and-swap head prevents concurrent reviewers overwriting one another."""
+
+    __tablename__ = "kie_grounded_review_heads"
+
+    base_record_id: Mapped[str] = mapped_column(
+        ForeignKey("kie_grounded_annotation_records.id"), primary_key=True
+    )
+    latest_revision_id: Mapped[str] = mapped_column(
+        ForeignKey("kie_grounded_review_revisions.id"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class KieAnnotationReview(Base):
     __tablename__ = "kie_annotation_reviews"
     __table_args__ = (CheckConstraint("mode IN ('SER', 'RE')", name="ck_kie_review_mode"),)

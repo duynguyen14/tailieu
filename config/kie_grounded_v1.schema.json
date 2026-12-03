@@ -1,0 +1,1033 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Grounded SER/NER and RE annotation contract v1 with manually reviewed pilot taxonomy v2",
+  "description": "Canonical annotation data, not a model tensor format or the public extraction response. Cross-reference, substring, bbox and review-completeness invariants must also be checked before training.",
+  "x-semantic-invariants": [
+    "These are mandatory semantic checks, documented here but not enforced by a generic JSON Schema validator.",
+    "Read exactly the reconstruction and OCR review/run IDs captured in source_structure_json; never substitute a newer active snapshot.",
+    "input.text must equal the recorded reconstructed_text verbatim; text_sha256 is SHA256 over its UTF-8 bytes. Do not normalize whitespace, Unicode or line endings after labeling.",
+    "Task entity_labels and field_keys are the complete dataset-level taxonomy, not the labels known to occur in this record. Annotation, coverage and normalized answers are not inference features.",
+    "Every ID must be unique within its namespace; every referenced page, token, entity and subject must exist. OCR review tokens must belong to the page's exact review and run.",
+    "Every text span has 0<=start<end<=len(input.text), measured in Unicode code points; its text must equal input.text[start:end]. Frontends using UTF-16 must convert indices.",
+    "Every OCR span has 0<=start<end<=len(token.text), in the unmodified reviewed token; its text must equal token.text[start:end]. Excluded tokens may not serve as positive extraction labels.",
+    "Document offsets and OCR-token offsets are separate coordinate systems. EXACT, WHITESPACE_EQUIVALENT and MANUALLY_VERIFIED mappings require actual verification; unsupported rewrites remain UNRESOLVED or TEXT_ONLY.",
+    "Synthetic reconstruction markers/separators have no invented OCR bbox and are masked from OCR-grounded SER supervision.",
+    "Each bbox is copied verbatim and must satisfy 0<=x1<x2<=ocr_image.width and 0<=y1<y2<=ocr_image.height. Never use original-image dimensions for cropped/rotated OCR-image coordinates.",
+    "A missing processed image path is not proof of an identity transform. The replacement image, preprocessing operations, dimensions and content must be verified before layout_ready=true.",
+    "OCR boxes describe token regions. A substring inherits token grounding, not a fabricated precise character box. Any model-specific word-box approximation must be separately marked as derived.",
+    "Deduplicate only identical source occurrences with the same verified label interpretation. Equal text at different positions/pages remains separate evidence.",
+    "Shared facts use one physical entity and multiple verified LINK relations. Do not duplicate an entity solely to store different applicant indices.",
+    "Genuinely overlapping/multi-role labels may be retained after review. A single-label BIO training view must resolve or mask incompatible tags explicitly, never arbitrarily pick one or discard the entire page.",
+    "There must be exactly one CASE subject bound to source.case_id. APPLICANT subjects are record-local, grounded by anchor entities; unresolved identities must not be merged across documents.",
+    "Relation field_key must be in task.field_keys, match the subject scope and be supported by the entity label. Multiple links are allowed. Contradictory verified LINK/NO_LINK decisions for the same subject/entity/field are invalid.",
+    "NO_LINK is a reviewed explicit negative. UNRESOLVED relations and unlisted pairs are not automatically negatives. Coverage must be COMPLETE for the page/field before unlabeled source tokens are treated as O.",
+    "Catalog normalization preserves literal evidence; catalog values are codes valid in the declared version. Missing or ambiguous mappings retain candidates/warnings rather than a fabricated winner.",
+    "Semantic document labels such as request_type_code use evidence spans and remain separate from literal SER labels; never create a fake CAP_MOI source span if that code is not written in the text.",
+    "Record author/provenance and approval are factual. Assistant-created labels must not be described as human-created. Existing review history is retained through parent_record_id.",
+    "text_ready requires frozen text, valid verified entity offsets and complete declared text-label coverage; layout_ready additionally requires verified token grounding, image files/hashes and geometry; re_ready additionally requires confirmed subject identities and verified relation supervision for declared coverage.",
+    "Split datasets by source document and duplicate-content group, keep one frozen split across SER/RE/JSON evaluation, and never move a reviewed revision of a held-out document into training.",
+    "This schema does not change public extraction JSON: output field candidates remain arrays and catalog output values remain codes. It is not directly writable into the existing page-only KIE relation tables without an agreed storage adaptation."
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "taxonomy_version",
+    "record_id",
+    "source",
+    "task",
+    "input",
+    "annotation",
+    "validation"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "kie-grounded-v1"
+    },
+    "taxonomy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "record_id": {
+      "$ref": "#/$defs/id"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_id",
+        "case_id",
+        "reconstruction_id",
+        "reconstruction_status",
+        "algorithm_version",
+        "source_fingerprint",
+        "text_sha256",
+        "ocr_snapshot_sha256",
+        "teacher_job_id",
+        "teacher_review_id"
+      ],
+      "properties": {
+        "document_id": {
+          "$ref": "#/$defs/id"
+        },
+        "case_id": {
+          "$ref": "#/$defs/id"
+        },
+        "reconstruction_id": {
+          "$ref": "#/$defs/id"
+        },
+        "reconstruction_status": {
+          "enum": [
+            "GENERATED",
+            "REVIEWED"
+          ]
+        },
+        "algorithm_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_fingerprint": {
+          "$ref": "#/$defs/hash"
+        },
+        "text_sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "ocr_snapshot_sha256": {
+          "description": "SHA256 of canonical UTF-8 JSON serialization of ordered page/snapshot/geometry/token contents; RFC 8785 serialization, lowercase hex.",
+          "$ref": "#/$defs/hash"
+        },
+        "teacher_job_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "teacher_review_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity_labels",
+        "field_keys"
+      ],
+      "properties": {
+        "entity_labels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          }
+        },
+        "field_keys": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "offset_unit",
+        "span_interval",
+        "normalization",
+        "synthetic_spans",
+        "pages"
+      ],
+      "properties": {
+        "text": {
+          "description": "Verbatim reconstructed_text. UTF-8 hashing, no stripping, Unicode normalization or newline conversion after annotation.",
+          "type": "string",
+          "minLength": 1
+        },
+        "offset_unit": {
+          "const": "unicode_codepoint"
+        },
+        "span_interval": {
+          "const": "[start,end)"
+        },
+        "normalization": {
+          "const": "NONE"
+        },
+        "synthetic_spans": {
+          "description": "Reconstruction markers and inserted separators; never assigned a fabricated OCR bbox.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/page"
+          }
+        }
+      }
+    },
+    "annotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "author",
+        "reviewed_by",
+        "parent_record_id",
+        "coverage",
+        "subjects",
+        "entities",
+        "relations",
+        "document_labels",
+        "warnings"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "DRAFT",
+            "PROPOSED",
+            "APPROVED",
+            "REJECTED"
+          ]
+        },
+        "author": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "HUMAN",
+                "ASSISTANT",
+                "MODEL"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            }
+          }
+        },
+        "reviewed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_record_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "page_id",
+              "field_keys",
+              "ser",
+              "re"
+            ],
+            "properties": {
+              "page_id": {
+                "$ref": "#/$defs/id"
+              },
+              "field_keys": {
+                "$ref": "#/$defs/fields"
+              },
+              "ser": {
+                "$ref": "#/$defs/completeness"
+              },
+              "re": {
+                "$ref": "#/$defs/completeness"
+              }
+            }
+          }
+        },
+        "subjects": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/subject"
+          }
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entity"
+          }
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/relation"
+          }
+        },
+        "document_labels": {
+          "description": "Document/subject-level semantic decisions, such as request_type_code. They do not pretend that a normalized code occurs literally in OCR.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/documentLabel"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message",
+              "related_ids"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "related_ids": {
+                "$ref": "#/$defs/ids"
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "APPROVED"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reviewed_by": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text_ready",
+        "layout_ready",
+        "re_ready",
+        "issues"
+      ],
+      "properties": {
+        "text_ready": {
+          "type": "boolean"
+        },
+        "layout_ready": {
+          "type": "boolean"
+        },
+        "re_ready": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "field": {
+      "type": "string",
+      "pattern": "^(note|applicant)\\.[a-z][a-z0-9_]*$"
+    },
+    "fields": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/field"
+      }
+    },
+    "completeness": {
+      "enum": [
+        "UNREVIEWED",
+        "PARTIAL",
+        "COMPLETE"
+      ]
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "textSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end",
+        "text"
+      ],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "bbox": {
+      "description": "Verbatim integer [x1,y1,x2,y2] from the OCR review, in the declared OCR image with top-left origin. Preserve corner coordinates and validate x1<x2<=width, y1<y2<=height; do not add/subtract pixels. This is an OCR-token region, not a measured character box.",
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "width",
+        "height",
+        "asset_status"
+      ],
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "height": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "asset_status": {
+          "enum": [
+            "UNVERIFIED",
+            "VERIFIED",
+            "MISSING"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "asset_status": {
+                "const": "VERIFIED"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "$ref": "#/$defs/hash"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "token": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ocr_review_token_id",
+        "ocr_token_row_id",
+        "order",
+        "text",
+        "bbox",
+        "include_in_extraction"
+      ],
+      "properties": {
+        "ocr_review_token_id": {
+          "$ref": "#/$defs/id"
+        },
+        "ocr_token_row_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "bbox": {
+          "$ref": "#/$defs/bbox"
+        },
+        "include_in_extraction": {
+          "type": "boolean"
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_id",
+        "page_number",
+        "case_page_order",
+        "text_sequence",
+        "page_type",
+        "page_role",
+        "ocr_run_id",
+        "ocr_review_id",
+        "text_ranges",
+        "original_image",
+        "ocr_image",
+        "bbox_space",
+        "preprocess_version",
+        "preprocess_metadata",
+        "tokens"
+      ],
+      "properties": {
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "page_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "case_page_order": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text_sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "page_type": {
+          "type": "string"
+        },
+        "page_role": {
+          "type": "string"
+        },
+        "ocr_run_id": {
+          "$ref": "#/$defs/id"
+        },
+        "ocr_review_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text_ranges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/range"
+          }
+        },
+        "original_image": {
+          "$ref": "#/$defs/image"
+        },
+        "ocr_image": {
+          "$ref": "#/$defs/image"
+        },
+        "bbox_space": {
+          "const": "OCR_IMAGE_PIXELS"
+        },
+        "preprocess_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preprocess_metadata": {
+          "description": "Verbatim OCR metadata: source_size, positive counterclockwise rotation, rotated_size, crop_box in rotated pixels, scale and processed_size. Retain unknown historical state as null; do not invent identity transforms.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "tokens": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/token"
+          }
+        }
+      }
+    },
+    "ocrSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "page_id",
+        "ocr_review_token_id",
+        "start",
+        "end",
+        "text"
+      ],
+      "properties": {
+        "page_id": {
+          "$ref": "#/$defs/id"
+        },
+        "ocr_review_token_id": {
+          "$ref": "#/$defs/id"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "normalization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value",
+        "catalog_key",
+        "catalog_version",
+        "status"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "CATALOG",
+            "DATE",
+            "TEXT"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "catalog_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "catalog_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "PROPOSED",
+            "VERIFIED",
+            "REJECTED"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "CATALOG"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "catalog_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "catalog_version": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "entity": {
+      "description": "A physical source mention. Shared mentions have multiple relation edges rather than a single applicant_index. Multiple labels are retained for genuinely multi-role mentions; a single-label BIO view must explicitly resolve or mask such positions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity_id",
+        "labels",
+        "text_spans",
+        "ocr_spans",
+        "alignment_status",
+        "alignment_note",
+        "normalizations"
+      ],
+      "properties": {
+        "entity_id": {
+          "$ref": "#/$defs/id"
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          }
+        },
+        "text_spans": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/textSpan"
+          }
+        },
+        "ocr_spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ocrSpan"
+          }
+        },
+        "alignment_status": {
+          "enum": [
+            "EXACT",
+            "WHITESPACE_EQUIVALENT",
+            "MANUALLY_VERIFIED",
+            "UNRESOLVED",
+            "TEXT_ONLY"
+          ]
+        },
+        "alignment_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "normalizations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/normalization"
+          }
+        }
+      }
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject_id",
+        "kind",
+        "anchor_entity_ids",
+        "identity_status"
+      ],
+      "properties": {
+        "subject_id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "CASE",
+            "APPLICANT"
+          ]
+        },
+        "anchor_entity_ids": {
+          "$ref": "#/$defs/ids"
+        },
+        "identity_status": {
+          "enum": [
+            "CONFIRMED",
+            "UNRESOLVED"
+          ]
+        }
+      }
+    },
+    "relation": {
+      "description": "Subject-to-entity decision for a declared field. NO_LINK is an explicit negative; omitted pairs and UNRESOLVED pairs are not negatives.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relation_id",
+        "subject_id",
+        "entity_id",
+        "field_key",
+        "decision",
+        "review_status",
+        "evidence_spans"
+      ],
+      "properties": {
+        "relation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "subject_id": {
+          "$ref": "#/$defs/id"
+        },
+        "entity_id": {
+          "$ref": "#/$defs/id"
+        },
+        "field_key": {
+          "$ref": "#/$defs/field"
+        },
+        "decision": {
+          "enum": [
+            "LINK",
+            "NO_LINK",
+            "UNRESOLVED"
+          ]
+        },
+        "review_status": {
+          "enum": [
+            "PROPOSED",
+            "VERIFIED",
+            "REJECTED"
+          ]
+        },
+        "evidence_spans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/textSpan"
+          }
+        }
+      }
+    },
+    "documentLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject_id",
+        "field_key",
+        "value",
+        "value_kind",
+        "catalog_version",
+        "evidence_spans",
+        "review_status"
+      ],
+      "properties": {
+        "subject_id": {
+          "$ref": "#/$defs/id"
+        },
+        "field_key": {
+          "$ref": "#/$defs/field"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value_kind": {
+          "enum": [
+            "CATALOG_CODE",
+            "TEXT",
+            "DATE"
+          ]
+        },
+        "catalog_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence_spans": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/textSpan"
+          }
+        },
+        "review_status": {
+          "enum": [
+            "PROPOSED",
+            "VERIFIED",
+            "REJECTED"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "value_kind": {
+                "const": "CATALOG_CODE"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "catalog_version": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "x-taxonomy-version": "kie-literal-fields-v2-role-separated",
+  "x-annotation-policy": "../docs/grounded_kie_review.md",
+  "x-field-label-support": {
+    "note.note_number": [
+      "NOTE_NUMBER"
+    ],
+    "note.reference_number": [
+      "REFERENCE_NUMBER"
+    ],
+    "note.issue_date": [
+      "NOTE_ISSUE_DATE"
+    ],
+    "note.issue_place": [
+      "NOTE_ISSUE_PLACE"
+    ],
+    "note.sender_organization": [
+      "SENDER_ORGANIZATION"
+    ],
+    "note.recipient_organization": [
+      "RECIPIENT_ORGANIZATION"
+    ],
+    "applicant.full_name": [
+      "FULL_NAME"
+    ],
+    "applicant.date_of_birth": [
+      "DATE_OF_BIRTH"
+    ],
+    "applicant.gender": [
+      "GENDER"
+    ],
+    "applicant.nationality": [
+      "NATIONALITY"
+    ],
+    "applicant.passport_number": [
+      "PASSPORT_NUMBER"
+    ],
+    "applicant.passport_type": [
+      "PASSPORT_TYPE"
+    ],
+    "applicant.passport_issue_date": [
+      "PASSPORT_ISSUE_DATE"
+    ],
+    "applicant.passport_expiration": [
+      "PASSPORT_EXPIRATION"
+    ],
+    "applicant.passport_issuing_authority": [
+      "PASSPORT_ISSUING_AUTHORITY"
+    ],
+    "applicant.visa_type": [
+      "VISA_TYPE"
+    ],
+    "applicant.number_of_entries": [
+      "NUMBER_OF_ENTRIES"
+    ],
+    "applicant.entry_date": [
+      "ENTRY_DATE"
+    ],
+    "applicant.exit_date": [
+      "EXIT_DATE"
+    ],
+    "applicant.proposed_place_of_visa_collection": [
+      "PROPOSED_PLACE_OF_VISA_COLLECTION"
+    ],
+    "applicant.port_of_entry": [
+      "PORT_OF_ENTRY"
+    ],
+    "applicant.occupation": [
+      "OCCUPATION"
+    ],
+    "applicant.job_title": [
+      "JOB_TITLE"
+    ],
+    "applicant.organization": [
+      "ORGANIZATION"
+    ]
+  }
+}
