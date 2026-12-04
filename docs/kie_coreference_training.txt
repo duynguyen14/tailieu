@@ -1,0 +1,75 @@
+COREference / RE v3 thử nghiệm — giữ nguyên v2
+
+Các tool nằm trong repo tailieu (annotation/training), không phải cpu_only.
+Không thay engine, env hay dịch vụ CPU/GPU đang chạy. Không ghi vào DB.
+Không đưa dữ liệu, model, file env hoặc credentials lên Git.
+
+Dữ liệu
+-------
+Đọc nhãn từ annotation review API bằng GET hoặc snapshot chi tiết đã khảo sát.
+Giữ nguyên split_manifest.jsonl của kie_grounded_v2, dùng record_id làm khóa
+giống exporter v2; base_record_id có thể chỉ hồ sơ gốc trước correction.
+Chỉ FULL_NAME có LINK rõ ràng tới đúng một APPLICANT CONFIRMED mới tham gia
+cặp có nhãn. Cùng subject: SAME_PERSON; khác subject: DIFFERENT_PERSON.
+Tên chưa gán, mâu thuẫn hoặc chưa xác định giữ UNKNOWN, không thành negative.
+Fuzzy tên chỉ là feature đầu vào, không tạo đáp án. Không dùng subject_id,
+số người đúng hoặc gold ownership làm đầu vào coreference.
+Val/test chỉ lấy LINK VERIFIED từ revision APPROVED. Train chấp nhận PROPOSED
+theo chỉ dẫn của người dùng; metadata ghi rõ đây là silver.
+Lưu cả unknown mentions và cluster ground truth để audit; không cần tải ảnh
+để train model text+geometry này vì snapshot đã chứa bbox/offset nguồn.
+Không suy vai trò applicant/người tiền nhiệm/người thân từ thiếu cạnh.
+Chưa train role hoặc shared-scope vì chưa có nhãn tường minh tương ứng.
+
+Export từ Windows hoặc Linux
+---------------------------
+python -m tools.export_kie_coreference --split-manifest PATH_TO_V2_MANIFEST --review-api http://192.168.10.42:8300/api/v1/grounded-kie-review --output-dir data/training/kie_coreference_v1
+
+Hoặc --snapshot-dir PATH_TO_REVIEW_DETAILS thay cho --review-api.
+Các file trong snapshot-dir là JSON response của GET /records/{record_id},
+đặt tên {record_id}.json. Đây là snapshot đã có, tool không tự tạo nhãn mới.
+Output bắt buộc chưa tồn tại; không có cờ xóa/ghi đè.
+
+python -m tools.kie_coreference_bundle pack --dataset-dir data/training/kie_coreference_v1 --archive data/transfer/kie_coreference_v1.zip
+
+Chuyển ZIP bằng scp/SFTP rồi trên Linux:
+python -m tools.kie_coreference_bundle unpack --archive data/transfer/kie_coreference_v1.zip --dataset-dir data/training/kie_coreference_v1
+
+Train trên Linux (dùng virtualenv Torch CUDA đã có)
+-----------------------------------------------
+CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false \
+.venv-student/bin/python -u -m tools.train_kie_coreference \
+  --dataset-dir data/training/kie_coreference_v1 \
+  --re-dataset-dir data/training/kie_grounded_v2 \
+  --v2-model-dir output/kie_re_transformer_v2 \
+  --encoder-config /home/nab/doc_tai_lieu/models/kie_v2/re/encoder_config \
+  --output-dir output/kie_re_coreference_v3_v1 \
+  --device cuda:0 --epochs 4 --batch-size 16 --eval-batch-size 32 --bf16
+
+Chỉ chọn GPU còn trống sau khi kiểm tra. CUDA_VISIBLE_DEVICES làm GPU được chọn
+thành cuda:0 trong process riêng. Không kill/restart các dịch vụ đang chạy.
+Model tạo từ cấu hình local, nạp toàn bộ encoder/RE heads từ RE v2 và thêm
+coreference head mới. Fine-tune chung bằng coreference + explicit RE rehearsal.
+Trọng số loss cân bằng nhiệm vụ và hồ sơ để danh sách dài không chi phối.
+Chuẩn hóa feature coreference chỉ dùng train. RE dùng normalization/threshold v2.
+Có thể thêm --freeze-encoder để chỉ train head coreference và khóa nguyên
+encoder + RE heads; đây là thử nghiệm khác và phải dùng output-dir mới.
+
+Artifact và đánh giá
+-------------------
+model.pt, encoder_config/, tokenizer/, config.json, training_history.json,
+training_summary.json và dự đoán val/test. Hash toàn bộ nguồn RE v2 trước/sau.
+Chọn epoch/threshold bằng validation, ưu tiên precision >=0.98 nếu đạt được;
+ưu tiên checkpoint không làm RE validation F1 giảm quá 0.01 so với v2.
+Test chỉ báo cáo sau khi đã chọn checkpoint, không dùng chọn epoch/threshold.
+Nếu không đạt ràng buộc, vẫn báo rõ, không tự deploy hoặc che kết quả xấu.
+So RE v2 trước fine-tune với RE mới trên cùng explicit edges; báo coref pair
+precision/recall/F1, cross-page, tên khác chuỗi, baseline exact-name, B3,
+số cluster gộp sai/tách sai và hồ sơ khớp toàn bộ cluster.
+Clustering dùng complete-link: mọi cặp xuyên hai nhóm cần đủ bằng chứng,
+không dùng một cạnh cao để nhập mù quáng cả hai nhóm.
+
+Đây là đánh giá với entity/cluster supervision có sẵn, không phải kết quả
+end-to-end từ SER dự đoán. Chưa xử lý role/shared-scope hoặc tên không có LINK.
+Sau khi kiểm tra kết quả mới quyết định tích hợp runtime và benchmark CPU;
+artifact này không tự thay RE v2 đang phục vụ API.
