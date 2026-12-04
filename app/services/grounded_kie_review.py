@@ -393,12 +393,13 @@ class GroundedKieReviewService:
                             "Explicitly confirm an empty entity/relation set; "
                             "it is not approved by a normal save."
                         )
-                    missing = set(issues) - set(request.acknowledged_issues)
-                    if missing:
-                        raise GroundedValidationError(
-                            "Acknowledge unresolved/source issues before approval: "
-                            + ", ".join(sorted(missing))
-                        )
+                    if not request.acknowledge_all_issues:
+                        missing = set(issues) - set(request.acknowledged_issues)
+                        if missing:
+                            raise GroundedValidationError(
+                                "Acknowledge unresolved/source issues before approval: "
+                                + ", ".join(sorted(missing))
+                            )
                 eligible = request.action == "APPROVED" and not issues
                 record["validation"] = {
                     "text_ready": eligible,

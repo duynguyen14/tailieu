@@ -12,6 +12,7 @@ class GroundedReviewRequest(BaseModel):
     annotation: dict[str, Any]
     action: Literal["DRAFT", "APPROVED", "REJECTED"] = "DRAFT"
     acknowledged_issues: list[str] = Field(default_factory=list)
+    acknowledge_all_issues: bool = False
     confirm_empty: bool = False
 
     @field_validator("reviewed_by")
