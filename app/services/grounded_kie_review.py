@@ -77,6 +77,67 @@ class GroundedKieReviewService:
             ).all()
             return {"items": [{"batch_id": b, "records": n, "created_at": dt} for b, n, dt in rows]}
 
+    def review_queues(self):
+        with self.database.session() as session:
+            rows = session.execute(
+                select(
+                    KieGroundedRecord.review_queue,
+                    func.count().label("records"),
+                    func.max(KieGroundedRecord.created_at).label("created_at"),
+                )
+                .where(KieGroundedRecord.review_queue.is_not(None))
+                .group_by(KieGroundedRecord.review_queue)
+                .order_by(KieGroundedRecord.review_queue)
+            ).all()
+            approved_rows = session.execute(
+                select(
+                    KieGroundedRecord.review_queue,
+                    func.count().label("approved"),
+                )
+                .join(
+                    KieGroundedReviewHead,
+                    KieGroundedReviewHead.base_record_id == KieGroundedRecord.id,
+                )
+                .join(
+                    KieGroundedReviewRevision,
+                    KieGroundedReviewRevision.id == KieGroundedReviewHead.latest_revision_id,
+                )
+                .where(
+                    KieGroundedRecord.review_queue.is_not(None),
+                    KieGroundedReviewRevision.status == "APPROVED",
+                )
+                .group_by(KieGroundedRecord.review_queue)
+            ).all()
+            approved_map = {q: n for q, n in approved_rows}
+            return {
+                "items": [
+                    {
+                        "review_queue": q,
+                        "records": n,
+                        "approved": approved_map.get(q, 0),
+                        "created_at": dt,
+                    }
+                    for q, n, dt in rows
+                ]
+            }
+
+    def _serialize_summary(self, session, base, filename):
+        head, revision, record = self._current(session, base)
+        return {
+            "base_record_id": base.id,
+            "batch_id": base.batch_id,
+            "case_id": base.case_id,
+            "filename": filename,
+            "review_queue": base.review_queue,
+            "version": head.version if head else 0,
+            "status": revision.status if revision else base.annotation_status,
+            "pages": len(record["input"]["pages"]),
+            "applicants": sum(
+                s["kind"] == "APPLICANT" for s in record["annotation"]["subjects"]
+            ),
+            "training_eligible": bool(revision and revision.training_eligible),
+        }
+
     def records(self, batch_id: str, offset: int = 0, limit: int = 50):
         with self.database.session() as session:
             query = (
@@ -97,23 +158,42 @@ class GroundedKieReviewService:
                 .offset(offset)
                 .limit(limit)
             ).all()
-            items = []
-            for base, filename in rows:
-                head, revision, record = self._current(session, base)
-                items.append(
-                    {
-                        "base_record_id": base.id,
-                        "case_id": base.case_id,
-                        "filename": filename,
-                        "version": head.version if head else 0,
-                        "status": revision.status if revision else base.annotation_status,
-                        "pages": len(record["input"]["pages"]),
-                        "applicants": sum(
-                            s["kind"] == "APPLICANT" for s in record["annotation"]["subjects"]
-                        ),
-                        "training_eligible": bool(revision and revision.training_eligible),
-                    }
+            items = [self._serialize_summary(session, base, filename) for base, filename in rows]
+            return {"items": items, "total": total, "offset": offset, "limit": limit}
+
+    def records_by_queue(self, review_queue: str, offset: int = 0, limit: int = 50):
+        raw = review_queue.strip()
+        if not raw:
+            raise GroundedValidationError("review_queue filter must not be blank.")
+        with self.database.session() as session:
+            if raw == "ALL":
+                condition = KieGroundedRecord.review_queue.is_not(None)
+            else:
+                queues = [q.strip() for q in raw.split(",") if q.strip()]
+                if not queues:
+                    raise GroundedValidationError("review_queue filter must not be blank.")
+                condition = KieGroundedRecord.review_queue.in_(queues)
+            query = (
+                select(KieGroundedRecord, AnnotationDocument.original_filename)
+                .join(
+                    AnnotationDocument,
+                    AnnotationDocument.id == KieGroundedRecord.document_id,
                 )
+                .where(condition)
+            )
+            total = session.scalar(
+                select(func.count()).select_from(KieGroundedRecord).where(condition)
+            )
+            rows = session.execute(
+                query.order_by(
+                    KieGroundedRecord.review_queue,
+                    AnnotationDocument.original_filename,
+                    KieGroundedRecord.id,
+                )
+                .offset(offset)
+                .limit(limit)
+            ).all()
+            items = [self._serialize_summary(session, base, filename) for base, filename in rows]
             return {"items": items, "total": total, "offset": offset, "limit": limit}
 
     def detail(self, record_id: str):
@@ -133,6 +213,7 @@ class GroundedKieReviewService:
             return {
                 "base_record_id": base.id,
                 "batch_id": base.batch_id,
+                "review_queue": base.review_queue,
                 "filename": document.original_filename if document else base.document_id,
                 "version": head.version if head else 0,
                 "revision_id": revision.id if revision else None,

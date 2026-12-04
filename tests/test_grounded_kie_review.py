@@ -619,3 +619,44 @@ def test_gender_alone_cannot_anchor_an_unnamed_applicant(tmp_path):
         person["anchor_entity_ids"] = ["gender"]
         person["identity_status"] = "UNRESOLVED"
         assert post(client, record).status_code == 422
+
+
+def test_review_queue_lists_and_filters_records(tmp_path):
+    with client_fixture(tmp_path) as (client, record):
+        assert client.get(PREFIX + "/review-queues").json() == {"items": []}
+        with client.app.state.database.session() as session:
+            session.get(KieGroundedRecord, "proposal").review_queue = "GOLD_TEST_20261203"
+
+        queues = client.get(PREFIX + "/review-queues").json()["items"]
+        assert len(queues) == 1
+        assert queues[0]["review_queue"] == "GOLD_TEST_20261203"
+        assert queues[0]["records"] == 1
+        assert queues[0]["approved"] == 0
+
+        filtered = client.get(PREFIX + "/records", params={"review_queue": "ALL"}).json()
+        assert filtered["total"] == 1
+        assert filtered["items"][0]["base_record_id"] == "proposal"
+        assert filtered["items"][0]["review_queue"] == "GOLD_TEST_20261203"
+
+        by_name = client.get(
+            PREFIX + "/records", params={"review_queue": "GOLD_TEST_20261203"}
+        ).json()
+        assert by_name["total"] == 1
+
+        empty = client.get(
+            PREFIX + "/records", params={"review_queue": "GOLD_VAL_20261203"}
+        ).json()
+        assert empty["total"] == 0
+
+        # Approve and confirm approved count increments
+        draft = post(client, record).json()
+        approved = post(
+            client,
+            draft["record"],
+            version=1,
+            action="APPROVED",
+            acknowledged_issues=draft["issues"],
+        )
+        assert approved.status_code == 200
+        queues_after = client.get(PREFIX + "/review-queues").json()["items"]
+        assert queues_after[0]["approved"] == 1

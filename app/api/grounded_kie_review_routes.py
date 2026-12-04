@@ -35,6 +35,25 @@ def batches(request: Request):
     return _call(request.app.state.grounded_kie_review_service.batches)
 
 
+@router.get("/review-queues")
+def review_queues(request: Request):
+    return _call(request.app.state.grounded_kie_review_service.review_queues)
+
+
+@router.get("/records")
+def records_by_queue(
+    request: Request,
+    review_queue: str = Query(..., min_length=1),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+):
+    return _call(
+        lambda: request.app.state.grounded_kie_review_service.records_by_queue(
+            review_queue, offset, limit
+        )
+    )
+
+
 @router.get("/batches/{batch_id}/records")
 def records(
     request: Request,
