@@ -60,6 +60,7 @@ Artifact và đánh giá
 model.pt, encoder_config/, tokenizer/, config.json, training_history.json,
 training_summary.json và dự đoán val/test. Hash toàn bộ nguồn RE v2 trước/sau.
 Chọn epoch/threshold bằng validation, ưu tiên precision >=0.98 nếu đạt được;
+ngưỡng xét từng xác suất quan sát thực tế, không làm tròn lên lưới 0.001.
 ưu tiên checkpoint không làm RE validation F1 giảm quá 0.01 so với v2.
 Test chỉ báo cáo sau khi đã chọn checkpoint, không dùng chọn epoch/threshold.
 Nếu không đạt ràng buộc, vẫn báo rõ, không tự deploy hoặc che kết quả xấu.
@@ -73,3 +74,11 @@ không dùng một cạnh cao để nhập mù quáng cả hai nhóm.
 end-to-end từ SER dự đoán. Chưa xử lý role/shared-scope hoặc tên không có LINK.
 Sau khi kiểm tra kết quả mới quyết định tích hợp runtime và benchmark CPU;
 artifact này không tự thay RE v2 đang phục vụ API.
+
+Hiệu chỉnh ngưỡng của một checkpoint cố định
+------------------------------------------
+python -m tools.calibrate_kie_coreference --trained-dir output/kie_re_coreference_v3_v1 --dataset-dir data/training/kie_coreference_v1 --output-dir output/kie_re_coreference_v3_v1_calibrated
+
+Chỉ dùng predictions validation để chọn ngưỡng, sau đó mới đo test. Copy model
+nguyên trọng số sang output mới, kiểm tra SHA256; không sửa checkpoint gốc
+hoặc train lại theo test. Không đổi epoch đã chọn trong lần train nguồn.

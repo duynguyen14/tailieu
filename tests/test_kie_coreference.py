@@ -10,6 +10,7 @@ from tools.kie_coreference_bundle import pack, unpack, verify
 from tools.kie_coreference_data import mention, pair_input, validate_split_groups
 from tools.kie_coreference_metrics import clusters_from_scores, cluster_metrics, select_threshold
 from tools.train_kie_coreference import validate_data
+from tools.calibrate_kie_coreference import calibrate
 
 
 def fixture_record(suffix="train", status="PROPOSED"):
@@ -115,6 +116,18 @@ def test_threshold_and_oracle_cluster_metrics():
     assert metrics["gold_clusters"] == metrics["predicted_clusters"] == 2
 
 
+def test_threshold_preserves_near_one_operating_points_and_ties():
+    selected = select_threshold([1, 1, 0, 0], [.9999999, .999999, .99999, .9], .98)
+    assert selected["threshold"] == .999999
+    assert selected["validation"]["recall"] == 1
+    assert selected["validation"]["precision"] == 1
+    tied = select_threshold([1, 0], [1., 1.], .98)
+    assert not tied["precision_requirement_met"]
+    assert tied["validation"]["precision"] == .5
+    with pytest.raises(ValueError):
+        select_threshold([1], [float("nan")])
+
+
 def test_export_bundle_integrity_and_no_overwrite(tmp_path):
     manifest, details = [], {}
     for split in ("train", "val", "test"):
@@ -160,3 +173,36 @@ def test_split_leakage_and_zip_path_traversal_rejected(tmp_path):
     with pytest.raises(ValueError):
         unpack(archive, tmp_path / "restore")
     assert not (tmp_path / "restore").exists()
+
+
+def test_calibration_does_not_select_on_test_or_modify_source(tmp_path):
+    manifest, details = [], {}
+    for split in ("train", "val", "test"):
+        details[split], frozen = fixture_record(split, "PROPOSED" if split == "train" else "APPROVED")
+        manifest.append(frozen)
+    dataset, trained = tmp_path / "dataset", tmp_path / "trained"
+    stats = export_dataset(manifest, details, dataset)
+    trained.mkdir()
+    (trained / "model.pt").write_bytes(b"unit-fixture-checkpoint")
+    (trained / "config.json").write_text(json.dumps({"coref_threshold": .5}))
+    (trained / "training_history.json").write_text("[]")
+    for directory in ("encoder_config", "tokenizer"):
+        (trained / directory).mkdir(); (trained / directory / "config.json").write_text("{}")
+    summary = {"dataset_metadata": stats, "results": {"val": {}, "test": {}}, "v2_unchanged": True}
+    (trained / "training_summary.json").write_text(json.dumps(summary))
+    for split in ("val", "test"):
+        rows = [json.loads(line) for line in (dataset / f"coref_{split}.jsonl").read_text().splitlines()]
+        preds = [{**r, "same_person_probability": .999999 if r["target"] else .99999} for r in rows]
+        (trained / f"coref_{split}_predictions.jsonl").write_text("\n".join(json.dumps(r) for r in preds))
+        (trained / f"re_{split}_predictions.jsonl").write_text("")
+    first = calibrate(trained, dataset, tmp_path / "cal1", .98)
+    path = trained / "coref_test_predictions.jsonl"
+    preds = [json.loads(line) for line in path.read_text().splitlines()]
+    for p in preds:
+        p["same_person_probability"] = 1-p["same_person_probability"]
+    path.write_text("\n".join(json.dumps(r) for r in preds))
+    second = calibrate(trained, dataset, tmp_path / "cal2", .98)
+    assert first["threshold_selection"] == second["threshold_selection"]
+    assert first["threshold_selection"]["threshold"] == .999999
+    assert json.loads((trained / "config.json").read_text())["coref_threshold"] == .5
+    assert (trained / "model.pt").read_bytes() == (tmp_path / "cal1/model.pt").read_bytes()

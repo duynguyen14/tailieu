@@ -264,7 +264,8 @@ def train(args):
                 "clusters": cluster_val, "re_validation": re_val, "re_retention_passed": passed,
                 "elapsed_s": time.perf_counter()-started}
         history.append(item); print(json.dumps(item), flush=True)
-        if (passed and not best_passed) or (passed == best_passed and score > best_score+1e-6):
+        previous_rank = (best_passed, bool(best_selection and best_selection["precision_requirement_met"]), best_score)
+        if (passed, selected["precision_requirement_met"], score) > previous_rank:
             best_score, best_epoch, best_selection, best_passed = score, epoch, selected, passed
             torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, args.output_dir / "model.pt")
         (args.output_dir / "training_history.json").write_text(json.dumps(history, indent=2), encoding="utf-8")

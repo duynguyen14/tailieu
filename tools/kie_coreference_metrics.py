@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 
 
 def binary_metrics(targets, predictions):
@@ -15,10 +16,25 @@ def binary_metrics(targets, predictions):
 
 
 def select_threshold(targets, probabilities, minimum_precision=0.98):
+    if not targets or len(targets) != len(probabilities) or not 0 < minimum_precision <= 1:
+        raise ValueError("Nonempty aligned validation data and a valid precision floor are required.")
+    if any(t not in (0, 1) for t in targets) or any(not math.isfinite(p) or not 0 <= p <= 1 for p in probabilities):
+        raise ValueError("Expected binary validation targets and finite probabilities.")
+    # A fixed 0.001 grid loses valid operating points when scores approach 1.
+    # Sweep every observed score, treating ties as one indivisible group.
+    buckets = defaultdict(lambda: [0, 0])
+    for target, probability in zip(targets, probabilities, strict=True):
+        buckets[probability][target] += 1
     options = []
-    for i in range(1, 1000):
-        threshold = i / 1000
-        metrics = binary_metrics(targets, [int(p >= threshold) for p in probabilities])
+    tp = fp = 0
+    positives, negatives = sum(targets), len(targets)-sum(targets)
+    for threshold in sorted(buckets, reverse=True):
+        neg, pos = buckets[threshold]
+        tp += pos; fp += neg
+        fn, tn = positives-tp, negatives-fp
+        metrics = {"count": len(targets), "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+                   "precision": tp/max(1, tp+fp), "recall": tp/max(1, tp+fn),
+                   "f1": 2*tp/max(1, 2*tp+fp+fn), "accuracy": (tp+tn)/len(targets)}
         options.append((threshold, metrics))
     feasible = [v for v in options if v[1]["precision"] >= minimum_precision]
     if feasible:
