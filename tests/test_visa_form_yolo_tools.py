@@ -8,6 +8,7 @@ from PIL import Image
 
 from app.visa_form_fields import FIELD_CODES
 from tools.export_visa_form_yolo_dataset import (
+    frozen_document_splits,
     pixel_bbox_to_yolo,
     split_document_ids,
 )
@@ -66,6 +67,41 @@ def _write_record(dataset: Path, split: str, index: int, document_id: str) -> di
         "image_path": image.relative_to(dataset).as_posix(),
         "label_path": label.relative_to(dataset).as_posix(),
     }
+
+
+def _frozen_manifest(tmp_path: Path, rows: list[dict]) -> Path:
+    path = tmp_path / "frozen.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    return path
+
+
+def test_frozen_split_keeps_held_out_and_adds_new_documents_to_train(tmp_path: Path) -> None:
+    path = _frozen_manifest(tmp_path, [
+        {"document_id": "a", "page_id": "a1", "split": "val"},
+        {"document_id": "b", "page_id": "b1", "split": "test"},
+        {"document_id": "c", "page_id": "c1", "split": "train"},
+    ])
+    assert frozen_document_splits(path, {"a1": "a", "b1": "b", "c2": "c", "d1": "d"}) == {
+        "a": "val", "b": "test", "c": "train", "d": "train"
+    }
+
+
+@pytest.mark.parametrize("rows,current,error", [
+    ([{"document_id": "a", "page_id": "a1", "split": "val"}], {}, "missing"),
+    ([{"document_id": "a", "page_id": "a1", "split": "val"}],
+     {"a1": "a", "a2": "a"}, "change the frozen"),
+    ([{"document_id": "a", "page_id": "a1", "split": "val"}],
+     {"a1": "b"}, "different document"),
+    ([{"document_id": "a", "page_id": "a1", "split": "val"},
+      {"document_id": "a", "page_id": "a2", "split": "train"}], {}, "leaks"),
+    ([{"document_id": "a", "page_id": "a1", "split": "val"},
+      {"document_id": "b", "page_id": "a1", "split": "val"}], {}, "duplicate"),
+    ([{"document_id": "a", "page_id": "a1", "split": "other"}], {}, "invalid split"),
+    ([], {}, "empty"),
+])
+def test_frozen_split_rejects_changed_or_invalid_holdout(tmp_path, rows, current, error) -> None:
+    with pytest.raises(ValueError, match=error):
+        frozen_document_splits(_frozen_manifest(tmp_path, rows), current)
 
 
 def test_validate_dataset_accepts_canonical_19_class_dataset(tmp_path: Path) -> None:

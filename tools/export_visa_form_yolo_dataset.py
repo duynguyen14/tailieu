@@ -88,6 +88,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-ratio", type=float, default=0.1)
     parser.add_argument("--test-ratio", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--frozen-split-manifest",
+        type=Path,
+        help="Preserve document splits from an earlier manifest; new documents go to train.",
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
         "--copy-mode",
@@ -156,6 +161,45 @@ def split_document_ids(
         else:
             result[document_id] = "train"
     return result
+
+
+def frozen_document_splits(
+    manifest: Path, current_pages: dict[str, str]
+) -> dict[str, str]:
+    """Keep held-out pages fixed and prevent a PDF from crossing split boundaries."""
+    documents: dict[str, str] = {}
+    pages: dict[str, tuple[str, str]] = {}
+    for line_number, line in enumerate(manifest.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+            document_id, page_id, split = (
+                item["document_id"], item["page_id"], item["split"]
+            )
+            if not all(isinstance(value, str) and value.strip() for value in (document_id, page_id)):
+                raise ValueError("document_id and page_id must be non-empty strings")
+            if split not in ("train", "val", "test"):
+                raise ValueError("invalid split")
+            if page_id in pages:
+                raise ValueError("duplicate page_id")
+            if document_id in documents and documents[document_id] != split:
+                raise ValueError("document leaks across dataset splits")
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"Invalid frozen manifest line {line_number}: {error}") from error
+        documents[document_id] = split
+        pages[page_id] = (document_id, split)
+    if not pages:
+        raise ValueError("Frozen split manifest is empty.")
+    for page_id, (document_id, split) in pages.items():
+        if page_id in current_pages and current_pages[page_id] != document_id:
+            raise ValueError(f"Frozen page belongs to a different document: {page_id}")
+        if split in ("val", "test") and page_id not in current_pages:
+            raise ValueError(f"Frozen {split} page is missing from valid reviewed images: {page_id}")
+    for page_id, document_id in current_pages.items():
+        if documents.get(document_id) in ("val", "test") and page_id not in pages:
+            raise ValueError(f"New page would change the frozen held-out set: {page_id}")
+    return {document_id: documents.get(document_id, "train") for document_id in set(current_pages.values())}
 
 
 def pixel_bbox_to_yolo(
@@ -327,13 +371,20 @@ def export_dataset(args: argparse.Namespace) -> dict[str, object]:
     if not valid:
         raise RuntimeError("No valid reviewed annotations remain after validation.")
 
-    split_by_document = split_document_ids(
-        [record.document_id for record, _, _ in valid],
-        train_ratio=args.train_ratio,
-        val_ratio=args.val_ratio,
-        test_ratio=args.test_ratio,
-        seed=args.seed,
-    )
+    frozen_manifest = getattr(args, "frozen_split_manifest", None)
+    if frozen_manifest is not None:
+        frozen_manifest = frozen_manifest.resolve()
+        split_by_document = frozen_document_splits(
+            frozen_manifest, {record.page_id: record.document_id for record, _, _ in valid}
+        )
+    else:
+        split_by_document = split_document_ids(
+            [record.document_id for record, _, _ in valid],
+            train_ratio=args.train_ratio,
+            val_ratio=args.val_ratio,
+            test_ratio=args.test_ratio,
+            seed=args.seed,
+        )
     split_counts = Counter(split_by_document.values())
     if len(split_by_document) >= 3:
         for split, ratio in (
@@ -352,6 +403,14 @@ def export_dataset(args: argparse.Namespace) -> dict[str, object]:
             Counter(split_by_document[record.document_id] for record, _, _ in valid)
         ),
         "invalid_items": invalid,
+        "split_policy": (
+            {
+                "mode": "frozen_manifest_new_documents_to_train",
+                "manifest_sha256": sha256_file(frozen_manifest),
+            }
+            if frozen_manifest is not None
+            else {"mode": "random_by_document"}
+        ),
     }
     if args.dry_run:
         print(json.dumps(preview_stats, ensure_ascii=False, indent=2))
