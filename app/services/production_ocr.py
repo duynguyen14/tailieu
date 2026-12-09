@@ -30,6 +30,7 @@ from app.schemas.production_extraction import (
     ProductionPageResult,
     ProductionReadinessResponse,
 )
+from app.schemas.visa_form_reading import VisaFormJob, VisaFormPageInput, VisaFormReadRequest
 from app.services.exceptions import ProductionExtractionError
 from app.services.pdf_renderer import PdfRenderer
 from app.services.text_reconstruction import (
@@ -91,6 +92,7 @@ class ProductionOcrService:
         self._ocr: PaddleOcrEngine | None = None
         self._passport_client: httpx.Client | None = None
         self._passport_executor: ThreadPoolExecutor | None = None
+        self._visa_client: httpx.Client | None = None
         self._models: list[ProductionModelStatus] = []
 
     def initialize(self) -> None:
@@ -157,9 +159,7 @@ class ProductionOcrService:
                 ),
             ]
             if self.settings.production_passport_service_enabled:
-                timeout_seconds = (
-                    self.settings.production_passport_service_timeout_seconds
-                )
+                timeout_seconds = self.settings.production_passport_service_timeout_seconds
                 self._passport_client = httpx.Client(
                     timeout=httpx.Timeout(
                         timeout_seconds,
@@ -179,6 +179,8 @@ class ProductionOcrService:
                         message="Called only for PASSPORT_FRONT pages; timeout is 5 seconds.",
                     )
                 )
+            if self.settings.production_visa_form_enabled:
+                self._visa_client = httpx.Client(timeout=httpx.Timeout(15, connect=1))
             if self.settings.production_warmup_models:
                 self._warmup()
             self._ready = True
@@ -212,10 +214,7 @@ class ProductionOcrService:
         models = list(self._models)
         ready = self._ready
         error = self._error
-        if (
-            self.settings.production_passport_service_enabled
-            and self._passport_client is not None
-        ):
+        if self.settings.production_passport_service_enabled and self._passport_client is not None:
             try:
                 response = self._passport_client.get(
                     f"{self.settings.production_passport_service_base_url}/readiness",
@@ -242,6 +241,25 @@ class ProductionOcrService:
             except (httpx.HTTPError, TypeError, ValueError) as exc:
                 ready = False
                 error = f"Passport MRZ service is unavailable: {exc}"
+        if self.settings.production_visa_form_enabled and self._visa_client is not None:
+            try:
+                response = self._visa_client.get(
+                    self.settings.production_visa_form_service_url.rstrip("/") + "/readiness",
+                    timeout=2,
+                )
+                response.raise_for_status()
+                remote = ProductionReadinessResponse.model_validate(response.json())
+                models.extend(remote.models)
+            except (httpx.HTTPError, ValueError) as exc:
+                models.append(
+                    ProductionModelStatus(
+                        name="visa_form_yolo_v2",
+                        loaded=False,
+                        device="remote",
+                        model=self.settings.production_visa_form_service_url,
+                        message=str(exc),
+                    )
+                )
         return ProductionReadinessResponse(
             enabled=self.settings.production_ocr_service_enabled,
             ready=ready,
@@ -253,6 +271,9 @@ class ProductionOcrService:
 
     def close(self) -> None:
         self._ready = False
+        if self._visa_client is not None:
+            self._visa_client.close()
+            self._visa_client = None
         if self._passport_client is not None:
             self._passport_client.close()
             self._passport_client = None
@@ -260,17 +281,39 @@ class ProductionOcrService:
             self._passport_executor.shutdown(wait=False, cancel_futures=True)
             self._passport_executor = None
 
+    def _submit_visa_pages(self, pages: list[_PreparedPage], request_id: str) -> str:
+        import io
+
+        if self._visa_client is None:
+            raise RuntimeError("Visa-form HTTP client is not initialized")
+        inputs = []
+        for page in pages:
+            buffer = io.BytesIO()
+            page.image.save(buffer, format="PNG")
+            inputs.append(
+                VisaFormPageInput(
+                    page_number=page.page_number,
+                    image_base64=base64.b64encode(buffer.getvalue()).decode("ascii"),
+                )
+            )
+        payload = VisaFormReadRequest(request_id=request_id, pages=inputs)
+        response = self._visa_client.post(
+            self.settings.production_visa_form_service_url.rstrip("/") + "/jobs",
+            json=payload.model_dump(mode="json"),
+        )
+        response.raise_for_status()
+        job = VisaFormJob.model_validate(response.json())
+        if job.request_id != request_id:
+            raise RuntimeError("Visa-form job request ID mismatch")
+        return job.job_id
+
     def _submit_passport_pages(
         self,
         *,
         pages: list[_PreparedPage],
         request_id: str,
     ) -> Future[PassportMrzBatchResponse] | None:
-        if (
-            not pages
-            or self._passport_client is None
-            or self._passport_executor is None
-        ):
+        if not pages or self._passport_client is None or self._passport_executor is None:
             return None
         return self._passport_executor.submit(
             self._encode_and_read_passport_pages, pages, request_id
@@ -291,15 +334,11 @@ class ProductionOcrService:
                 buf = io.BytesIO()
                 page.image.convert("RGB").save(buf, format="JPEG", quality=95)
                 b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            page_inputs.append(
-                PassportMrzPageInput(page_number=page.page_number, image_base64=b64)
-            )
+            page_inputs.append(PassportMrzPageInput(page_number=page.page_number, image_base64=b64))
         payload = PassportMrzBatchRequest(request_id=request_id, pages=page_inputs)
         return self._read_passport_pages(payload)
 
-    def _read_passport_pages(
-        self, payload: PassportMrzBatchRequest
-    ) -> PassportMrzBatchResponse:
+    def _read_passport_pages(self, payload: PassportMrzBatchRequest) -> PassportMrzBatchResponse:
         if self._passport_client is None:
             raise RuntimeError("Passport MRZ HTTP client is not initialized.")
         response = self._passport_client.post(
@@ -437,12 +476,14 @@ class ProductionOcrService:
             )
 
             target_types = set(self.settings.production_ocr_page_type_list)
+            if self.settings.production_visa_form_enabled:
+                target_types.add('VISA_APPLICATION_FORM')
             pages = [
                 ProductionPageClassificationPreview(
                     page_number=page.page_number,
-                    image_base64=base64.b64encode(
-                        page.image_bytes or png_bytes(page.image)
-                    ).decode("ascii"),
+                    image_base64=base64.b64encode(page.image_bytes or png_bytes(page.image)).decode(
+                        "ascii"
+                    ),
                     width=page.width,
                     height=page.height,
                     rotation_angle=page.rotation_angle,
@@ -494,6 +535,8 @@ class ProductionOcrService:
         passport_results: list[PassportMrzPageResult] = []
         passport_mrz_ms = 0.0
         passport_mrz_status = "NOT_REQUESTED"
+        visa_form_job_id = None
+        visa_form_status = "NOT_REQUESTED"
         reconstructed_text = ""
         reconstruction_ms = 0.0
         page_results: list[ProductionPageResult] = []
@@ -555,20 +598,46 @@ class ProductionOcrService:
             if passport_rows and passport_future is None:
                 passport_mrz_status = "DISABLED"
                 warnings.append(
-                    "PASSPORT_FRONT page(s) were found, but the passport MRZ service "
-                    "is disabled."
+                    "PASSPORT_FRONT page(s) were found, but the passport MRZ service is disabled."
                 )
             elif passport_future is not None:
                 passport_mrz_status = "RUNNING"
 
+            # Dispatch before the note OCR loop. The public API joins this job
+            # only after note LLM inference, so both complete branches overlap.
+            visa_rows = [
+                page
+                for page, prediction in zip(prepared_pages, predictions, strict=True)
+                if self.settings.production_visa_form_enabled
+                and prediction.label.value == "VISA_APPLICATION_FORM"
+            ]
+            if visa_rows:
+                try:
+                    visa_form_job_id = self._submit_visa_pages(visa_rows, sha256)
+                    visa_form_status = "RUNNING"
+                    LOGGER.info(
+                        "Visa form dispatched request_id=%s pages=%s job=%s",
+                        sha256,
+                        [page.page_number for page in visa_rows],
+                        visa_form_job_id,
+                    )
+                except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+                    visa_form_status = "ERROR"
+                    warnings.append(
+                        f"Visa-form branch could not start; partial result retained: {exc}"
+                    )
+
             ocr_started = time.perf_counter()
+            note_ocr_started_at = time.time() * 1000
             ocr_pages: list[_OcrPage] = []
             target_types = set(self.settings.production_ocr_page_type_list)
+            if self.settings.production_visa_form_enabled:
+                target_types.discard("VISA_APPLICATION_FORM")
             has_target_page = any(
                 prediction.label.value in target_types for prediction in predictions
             )
             fallback_all_pages = (
-                bool(prepared_pages) and not has_target_page and not passport_rows
+                bool(prepared_pages) and not has_target_page and not passport_rows and not visa_rows
             )
             if fallback_all_pages:
                 fallback_msg = (
@@ -608,8 +677,7 @@ class ProductionOcrService:
                     batch_result.inference_time_ms,
                 )
             batch_index_by_page = {
-                page.page_number: index
-                for index, (page, _prediction) in enumerate(target_rows)
+                page.page_number: index for index, (page, _prediction) in enumerate(target_rows)
             }
             for page, prediction in zip(prepared_pages, predictions, strict=True):
                 page_type = prediction.label.value
@@ -618,7 +686,8 @@ class ProductionOcrService:
                     self.settings.production_passport_service_enabled
                     and page_type in passport_types
                 )
-                use_page = use_ocr or use_passport
+                use_visa = page in visa_rows
+                use_page = use_ocr or use_passport or use_visa
                 tokens: list[OcrTokenPrediction] = []
                 page_ocr_ms = 0.0
                 if use_ocr:
@@ -630,9 +699,7 @@ class ProductionOcrService:
                         page_ocr_started = time.perf_counter()
                         tokens = self._recognize_page(page)
                         page_ocr_ms = (time.perf_counter() - page_ocr_started) * 1000
-                    ocr_pages.append(
-                        _OcrPage(prepared=page, page_type=page_type, tokens=tokens)
-                    )
+                    ocr_pages.append(_OcrPage(prepared=page, page_type=page_type, tokens=tokens))
                     LOGGER.info(
                         "OCR stage page filename=%r page=%d type=%s target=%s "
                         "tokens=%d elapsed_ms=%.1f",
@@ -671,6 +738,7 @@ class ProductionOcrService:
                     )
                 )
             ocr_ms = (time.perf_counter() - ocr_started) * 1000
+            note_ocr_finished_at = time.time() * 1000
             LOGGER.info(
                 "OCR stage recognition filename=%r target_pages=%d elapsed_ms=%.1f",
                 filename,
@@ -679,15 +747,11 @@ class ProductionOcrService:
             )
 
             if passport_future is not None:
-                timeout_seconds = (
-                    self.settings.production_passport_service_timeout_seconds
-                )
+                timeout_seconds = self.settings.production_passport_service_timeout_seconds
                 elapsed_seconds = time.perf_counter() - passport_started
                 remaining_seconds = max(0.0, timeout_seconds - elapsed_seconds)
                 try:
-                    passport_response = passport_future.result(
-                        timeout=remaining_seconds
-                    )
+                    passport_response = passport_future.result(timeout=remaining_seconds)
                     passport_results = passport_response.pages
                     passport_mrz_status = "COMPLETED"
                 except (TimeoutError, httpx.TimeoutException):
@@ -705,9 +769,7 @@ class ProductionOcrService:
                     )
                 except (httpx.HTTPError, RuntimeError, TypeError, ValueError) as exc:
                     passport_mrz_status = "ERROR"
-                    warnings.append(
-                        f"Passport MRZ service failed; partial result retained: {exc}"
-                    )
+                    warnings.append(f"Passport MRZ service failed; partial result retained: {exc}")
                     LOGGER.warning(
                         "Passport MRZ failed filename=%r pages=%d error=%s",
                         filename,
@@ -723,7 +785,7 @@ class ProductionOcrService:
                     passport_mrz_ms,
                 )
 
-            if not ocr_pages and not passport_rows:
+            if not ocr_pages and not passport_rows and not visa_rows:
                 raise ProductionExtractionError(
                     "No page was classified as an OCR/extraction target."
                 )
@@ -754,9 +816,7 @@ class ProductionOcrService:
                     reconstruction_inputs,
                     tolerance_ratio=self.settings.text_reconstruction_line_tolerance,
                 )
-                reconstruction_ms = (
-                    time.perf_counter() - reconstruction_started
-                ) * 1000
+                reconstruction_ms = (time.perf_counter() - reconstruction_started) * 1000
                 LOGGER.info(
                     "OCR stage reconstruction filename=%r chars=%d elapsed_ms=%.1f",
                     filename,
@@ -776,6 +836,9 @@ class ProductionOcrService:
             page_count=len(rendered),
             reconstructed_text=reconstructed_text,
             passport_results=passport_results,
+            visa_form_job_id=visa_form_job_id,
+            visa_form_status=visa_form_status,
+            branch_intervals_ms={"note_ocr": [note_ocr_started_at, note_ocr_finished_at]},
             pages=page_results,
             timings=ProductionOcrTiming(
                 render_ms=round(render_ms, 3),
@@ -828,9 +891,7 @@ class ProductionOcrService:
             else:
                 rotated = source
                 encoded_bytes = (
-                    (page.image_bytes or png_bytes(rotated))
-                    if include_png_bytes
-                    else None
+                    (page.image_bytes or png_bytes(rotated)) if include_png_bytes else None
                 )
                 cached_detection = detection
             width, height = rotated.size

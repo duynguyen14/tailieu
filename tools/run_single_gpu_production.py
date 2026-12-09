@@ -40,8 +40,11 @@ def build_plan(env: dict[str, str]) -> tuple[list[Service], dict[str, str]]:
         name: integer(env, f"SINGLE_GPU_{name.upper()}_PORT", port, 65535)
         for name, port in (("vllm", 28005), ("mrz", 28007), ("ocr", 28001), ("api", 28002))
     }
-    if len(set(ports.values())) != 4:
-        raise ValueError("The four service ports must be distinct")
+    form_enabled = env.get('PRODUCTION_VISA_FORM_ENABLED', 'false').lower() in {'true', '1', 'yes'}
+    if form_enabled:
+        ports['visa_form'] = integer(env, 'SINGLE_GPU_VISA_FORM_PORT', 28008, 65535)
+    if len(set(ports.values())) != len(ports):
+        raise ValueError("The service ports must be distinct")
     utilization = float(env.get("VLLM_GPU_MEMORY_UTILIZATION", "0.40"))
     if not 0 < utilization < 1:
         raise ValueError("VLLM_GPU_MEMORY_UTILIZATION must be between 0 and 1")
@@ -77,10 +80,14 @@ def build_plan(env: dict[str, str]) -> tuple[list[Service], dict[str, str]]:
         "PRODUCTION_PASSPORT_SERVICE_URL": f"http://127.0.0.1:{ports['mrz']}/internal/v1/passports",
         "PRODUCTION_STUDENT_API_BASE_URL": f"http://127.0.0.1:{ports['vllm']}/v1",
         "VLLM_USE_FLASHINFER_SAMPLER": "0",
+        "VISA_FORM_GPU_DEVICE_ID": "0",
     }
+    if form_enabled:
+        overrides['PRODUCTION_VISA_FORM_SERVICE_URL'] = f"http://127.0.0.1:{ports['visa_form']}/internal/v1/visa-forms"
     services = []
     for name, module, readiness in (
         ("mrz", "app.passport_mrz_main:app", "/internal/v1/passports/readiness"),
+        *(([("visa_form", "app.visa_form_main:app", "/internal/v1/visa-forms/readiness")]) if form_enabled else []),
         ("ocr", "app.production_ocr_main:app", "/internal/v1/ocr/readiness"),
         ("vllm", "vllm.entrypoints.openai.api_server", "/v1/models"),
         ("api", "app.production_main:app", f"{api_prefix}/document-extractions/readiness"),

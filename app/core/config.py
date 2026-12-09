@@ -264,6 +264,20 @@ class Settings(BaseSettings):
     )
     production_passport_page_types: str = "PASSPORT_FRONT"
 
+    # Independent worker: YOLO uses Torch in a child process; crop OCR uses Paddle.
+    production_visa_form_enabled: bool = False
+    production_visa_form_service_url: str = "http://127.0.0.1:8008/internal/v1/visa-forms"
+    production_visa_form_timeout_seconds: float = Field(default=120.0, ge=1.0, le=600.0)
+    visa_form_model_path: Path = Path("output/visa_form_yolo_v2/weights/best.pt")
+    visa_form_yolo_python: Path = Path(".venv-yolo/bin/python")
+    visa_form_gpu_device_id: int = Field(default=0, ge=0)
+    visa_form_image_size: int = Field(default=1280, ge=320, le=1920)
+    visa_form_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+    visa_form_crop_padding: int = Field(default=3, ge=0, le=32)
+    visa_form_ocr_batch_size: int = Field(default=16, ge=1, le=64)
+    visa_form_include_crop_previews: bool = True
+    visa_form_api_port: int = Field(default=8008, ge=1, le=65535)
+
     # Private passport MRZ runtime. The detector is ONNX so this process does
     # not need Torch/Ultralytics; Paddle CTC owns the configured GPU.
     passport_mrz_service_enabled: bool = False

@@ -29,6 +29,7 @@ from app.schemas.student_extraction import (
     build_student_user_prompt,
     student_target_to_compact_document,
 )
+from app.schemas.visa_form_reading import VisaFormReadResponse
 from app.services.exceptions import ProductionExtractionError
 from app.services.multi_source_aggregation import build_multi_source_output
 from app.services.pdf_renderer import PdfRenderer
@@ -107,9 +108,7 @@ class _StudentRuntime:
                     "Could not load local tokenizer for student API prompt formatting: %s",
                     exc,
                 )
-            self._api_client = httpx.Client(
-                timeout=settings.production_student_api_timeout_seconds
-            )
+            self._api_client = httpx.Client(timeout=settings.production_student_api_timeout_seconds)
             LOGGER.info(
                 "Initialized remote student API runtime; base_url=%s model=%s local_tokenizer=%s",
                 self.api_base_url,
@@ -191,7 +190,7 @@ class _StudentRuntime:
         self._graph_next_token: Any | None = None
         self._max_cache_len = self.max_input_tokens + self.max_new_tokens + 64
 
-        #Immutable prefix KV cache for the static instruction header preceding
+        # Immutable prefix KV cache for the static instruction header preceding
         # DOCUMENT_TEXT so every request skips prefilling those ~200 tokens.
         self._prefix_ids: list[int] = []
         self._prefix_len: int = 0
@@ -356,9 +355,7 @@ class _StudentRuntime:
                     self._graph_cache_position = torch.zeros(
                         (1,), dtype=torch.long, device=self.device
                     )
-                    step_extra = (
-                        {"logits_to_keep": 1} if self._supports_logits_to_keep else {}
-                    )
+                    step_extra = {"logits_to_keep": 1} if self._supports_logits_to_keep else {}
                     capture_stream = torch.cuda.Stream(device=self.device)
                     capture_stream.wait_stream(torch.cuda.current_stream(self.device))
                     with torch.cuda.stream(capture_stream):
@@ -529,7 +526,9 @@ class _StudentRuntime:
         m_ymd = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", cleaned)
         if m_ymd:
             try:
-                return date(int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3))).isoformat()
+                return date(
+                    int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3))
+                ).isoformat()
             except ValueError:
                 return None
 
@@ -549,7 +548,16 @@ class _StudentRuntime:
         # 3. English month name formats (e.g. "20 November 1967", "Nov 20, 1967", "20-Nov-1967")
         normalized_words = cleaned.replace("-", " ").replace(",", " ")
         normalized_words = re.sub(r"\s+", " ", normalized_words).strip()
-        for fmt in ("%d %B %Y", "%d %b %Y", "%d %b. %Y", "%B %d %Y", "%b %d %Y", "%b. %d %Y", "%Y %B %d", "%Y %b %d"):
+        for fmt in (
+            "%d %B %Y",
+            "%d %b %Y",
+            "%d %b. %Y",
+            "%B %d %Y",
+            "%b %d %Y",
+            "%b. %d %Y",
+            "%Y %B %d",
+            "%Y %b %d",
+        ):
             try:
                 return datetime.strptime(normalized_words, fmt).date().isoformat()
             except ValueError:
@@ -616,7 +624,24 @@ class _StudentRuntime:
             return out + "".join(reversed(stack))
 
         for cut in range(len(flat), 0, -1):
-            if cut < len(flat) and flat[cut - 1] not in ('"', "}", "]", ",", "l", "e", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"):
+            if cut < len(flat) and flat[cut - 1] not in (
+                '"',
+                "}",
+                "]",
+                ",",
+                "l",
+                "e",
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+                "8",
+                "9",
+            ):
                 continue
             repaired = _close_json_prefix(flat[:cut])
             try:
@@ -786,9 +811,7 @@ class _StudentRuntime:
             self.stop_token_ids, device=input_ids.device, dtype=input_ids.dtype
         )
         prompt_len = int(input_ids.shape[-1])
-        step_extra: dict[str, Any] = (
-            {"logits_to_keep": 1} if self._supports_logits_to_keep else {}
-        )
+        step_extra: dict[str, Any] = {"logits_to_keep": 1} if self._supports_logits_to_keep else {}
         prefix_cache = (
             self._build_dynamic_prefix_cache()
             if (
@@ -941,9 +964,7 @@ class _StudentRuntime:
         validate: bool = True,
     ) -> tuple[dict[str, Any], int, float]:
         if self.api_base_url:
-            return self._generate_via_api(
-                text, max_new_tokens=max_new_tokens, validate=validate
-            )
+            return self._generate_via_api(text, max_new_tokens=max_new_tokens, validate=validate)
         prompt = apply_student_chat_template(
             self.tokenizer,
             [{"role": "user", "content": build_student_user_prompt(text)}],
@@ -1124,9 +1145,7 @@ class ProductionExtractionService:
                 self._orientation.effective_device,
                 self._student.device,
             }
-            if self.settings.production_require_gpu and any(
-                device == "cpu" for device in devices
-            ):
+            if self.settings.production_require_gpu and any(device == "cpu" for device in devices):
                 raise RuntimeError(f"A production model fell back to CPU: {sorted(devices)}")
             self._models = [
                 ProductionModelStatus(
@@ -1206,8 +1225,7 @@ class ProductionExtractionService:
                 seal_detection_enabled=False,
                 models=[*remote.models, *self._models],
                 error=(
-                    remote.error
-                    or (None if remote.ready else "Private OCR service is not ready.")
+                    remote.error or (None if remote.ready else "Private OCR service is not ready.")
                 ),
             )
         return ProductionReadinessResponse(
@@ -1246,9 +1264,7 @@ class ProductionExtractionService:
         sha256: str,
     ) -> ProductionExtractionResponse:
         if not self._ready:
-            raise ProductionExtractionError(
-                self._error or "Production models are not loaded yet."
-            )
+            raise ProductionExtractionError(self._error or "Production models are not loaded yet.")
         if not self._lock.acquire(blocking=False):
             raise ProductionExtractionError(
                 "The GPU extraction worker is busy. Retry this request shortly."
@@ -1300,8 +1316,7 @@ class ProductionExtractionService:
             except (TypeError, ValueError):
                 detail = response.text
             raise ProductionExtractionError(
-                f"OCR service returned HTTP {response.status_code}: "
-                f"{detail or 'unknown error'}"
+                f"OCR service returned HTTP {response.status_code}: {detail or 'unknown error'}"
             )
         try:
             result = ProductionPageClassificationResponse.model_validate(response.json())
@@ -1366,8 +1381,7 @@ class ProductionExtractionService:
                 detail,
             )
             raise ProductionExtractionError(
-                f"OCR service returned HTTP {response.status_code}: "
-                f"{detail or 'unknown error'}"
+                f"OCR service returned HTTP {response.status_code}: {detail or 'unknown error'}"
             )
         try:
             ocr_result = ProductionOcrResponse.model_validate(response.json())
@@ -1390,6 +1404,7 @@ class ProductionExtractionService:
             ocr_round_trip_ms,
             ocr_result.timings.total_ms,
         )
+        llm_started_at = time.time() * 1000
         if ocr_result.reconstructed_text.strip():
             compact_output, generated_tokens, extraction_ms = self._student.generate(
                 ocr_result.reconstructed_text
@@ -1401,6 +1416,7 @@ class ProductionExtractionService:
             }
             generated_tokens = 0
             extraction_ms = 0.0
+        llm_finished_at = time.time() * 1000
         LOGGER.info(
             "Extraction student completed request_id=%s filename=%r generated_tokens=%d "
             "elapsed_ms=%.1f",
@@ -1418,15 +1434,53 @@ class ProductionExtractionService:
             case_id=request_id,
             document_id=request_id,
         )
+        visa_results = []
+        visa_processing = {}
+        visa_status = ocr_result.visa_form_status
+        visa_wait_ms = 0.0
+        visa_warnings = []
+        if ocr_result.visa_form_job_id:
+            wait_started = time.perf_counter()
+            try:
+                form_response = self._http_client.get(
+                    self.settings.production_visa_form_service_url.rstrip("/")
+                    + "/jobs/"
+                    + ocr_result.visa_form_job_id,
+                    timeout=self.settings.production_visa_form_timeout_seconds + 2,
+                )
+                form_response.raise_for_status()
+                form_result = VisaFormReadResponse.model_validate(form_response.json())
+                if form_result.request_id != sha256:
+                    raise ValueError("Visa-form result does not match the uploaded document")
+                visa_results = form_result.pages
+                visa_processing = form_result.processing
+                visa_warnings.extend(form_result.warnings)
+                visa_status = "COMPLETED"
+            except (httpx.TimeoutException, TimeoutError) as exc:
+                visa_status = "TIMEOUT"
+                visa_warnings.append(f"Visa-form branch timed out; partial result retained: {exc}")
+            except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+                visa_status = (
+                    "TIMEOUT"
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 504
+                    else "ERROR"
+                )
+                visa_warnings.append(f"Visa-form branch failed; partial result retained: {exc}")
+            visa_wait_ms = (time.perf_counter() - wait_started) * 1000
         multi_source_output = build_multi_source_output(
             mapped_output,
             ocr_result.passport_results,
             self._catalog_mapper,
+            visa_form_results=visa_results,
         )
+        for page in visa_results:
+            visa_warnings.extend(page.warnings)
+            for result_page in ocr_result.pages:
+                if result_page.page_number == page.page_number:
+                    result_page.ocr_token_count = sum(len(field.tokens) for field in page.fields)
         total_ms = (time.perf_counter() - total_started) * 1000
         LOGGER.info(
-            "Extraction pipeline completed request_id=%s filename=%r applicants=%d "
-            "total_ms=%.1f",
+            "Extraction pipeline completed request_id=%s filename=%r applicants=%d total_ms=%.1f",
             request_id,
             filename,
             len(extraction.applicants),
@@ -1443,6 +1497,8 @@ class ProductionExtractionService:
             catalog_mapping=catalog_mapping,
             multi_source_output=multi_source_output,
             passport_results=ocr_result.passport_results,
+            visa_form_results=visa_results,
+            visa_form_processing=visa_processing,
             reconstructed_text=(
                 ocr_result.reconstructed_text
                 if self.settings.production_include_reconstructed_text
@@ -1458,9 +1514,26 @@ class ProductionExtractionService:
                 passport_mrz_ms=ocr_result.timings.passport_mrz_ms,
                 passport_mrz_status=ocr_result.timings.passport_mrz_status,
                 extraction_ms=round(extraction_ms, 3),
+                visa_form_ms=round(visa_processing.get("total_ms", 0.0), 3),
+                visa_form_wait_ms=round(visa_wait_ms, 3),
+                visa_form_status=visa_status,
+                branch_intervals_ms={
+                    **ocr_result.branch_intervals_ms,
+                    "llm": [llm_started_at, llm_finished_at],
+                    **(
+                        {
+                            "visa_form": [
+                                visa_processing["started_at_unix_ms"],
+                                visa_processing["finished_at_unix_ms"],
+                            ]
+                        }
+                        if "started_at_unix_ms" in visa_processing
+                        else {}
+                    ),
+                },
                 total_ms=round(total_ms, 3),
             ),
-            warnings=list(dict.fromkeys([*ocr_result.warnings, *catalog_warnings])),
+            warnings=list(dict.fromkeys([*ocr_result.warnings, *catalog_warnings, *visa_warnings])),
         )
 
     def _extract_locked(
@@ -1539,8 +1612,7 @@ class ProductionExtractionService:
                     batch_result.inference_time_ms,
                 )
             batch_index_by_page = {
-                page.page_number: index
-                for index, (page, _prediction) in enumerate(target_rows)
+                page.page_number: index for index, (page, _prediction) in enumerate(target_rows)
             }
             page_results: list[ProductionPageResult] = []
             for page, prediction in zip(prepared_pages, predictions, strict=True):
@@ -1652,9 +1724,7 @@ class ProductionExtractionService:
             catalog_mapping=catalog_mapping,
             multi_source_output=multi_source_output,
             reconstructed_text=(
-                reconstructed_text
-                if self.settings.production_include_reconstructed_text
-                else None
+                reconstructed_text if self.settings.production_include_reconstructed_text else None
             ),
             pages=page_results,
             timings=ProductionTiming(
@@ -1669,9 +1739,7 @@ class ProductionExtractionService:
             warnings=list(dict.fromkeys([*warnings, *catalog_warnings])),
         )
 
-    def _orient_pages(
-        self, pages: list[RenderedPage]
-    ) -> list[_PreparedPage]:
+    def _orient_pages(self, pages: list[RenderedPage]) -> list[_PreparedPage]:
         from app.models.ocr_preprocessing import (
             load_rgb_bytes,
             orientation_probe,
@@ -1775,4 +1843,3 @@ class ProductionExtractionService:
                 tokens = refinement.tokens
         selected.image.close()
         return tokens
-

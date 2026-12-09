@@ -212,3 +212,56 @@ cache volume:
 ```bash
 docker compose -f docker-compose.production.yml down
 ```
+
+## Native GPU visa application form branch (YOLO v2)
+
+Set `PRODUCTION_VISA_FORM_ENABLED=true` in the native services' environment and
+use `PRODUCTION_VISA_FORM_SERVICE_URL=http://127.0.0.1:8008/internal/v1/visa-forms`.
+Start the private worker before OCR/API:
+
+```bash
+.venv-ocr/bin/python -m uvicorn app.visa_form_main:app \
+  --host 127.0.0.1 --port 8008 --workers 1
+```
+
+The worker uses `VISA_FORM_MODEL_PATH=output/visa_form_yolo_v2/weights/best.pt`
+and starts a persistent `.venv-yolo/bin/python` child for GPU YOLO. The Paddle
+parent uses the existing `OCR_DETECTION_MODEL_*` and fine-tuned
+`OCR_RECOGNITION_MODEL_*` settings. No model conversion, new weights, or Torch
+import inside the Paddle process is required. Use logical CUDA device 0 when
+`CUDA_VISIBLE_DEVICES` exposes a single physical GPU; the child inherits this
+visibility. Both venvs must already be installed. The optional native
+`tools.run_single_gpu_production` launcher also starts this worker when enabled
+(default trial port 28008, configurable via `SINGLE_GPU_VISA_FORM_PORT`).
+
+After orientation/classification, MRZ and the form job are dispatched before
+note OCR. The form job runs concurrently with note OCR and note LLM inference.
+The public orchestrator collects the form job only after LLM inference, then
+merges all sources. Do not add form pages to the note LLM input: this would
+read the same form twice. Region crops are processed in batches using
+`VISA_FORM_OCR_BATCH_SIZE`; the separate bounded worker owns its Paddle engine.
+The native form worker is not included in the existing four-service Docker
+Compose configuration.
+
+Client URLs and request keys stay the same. The normal endpoint returns the
+merged `note` / `applicants` output with array values. When a form contributes,
+its additional contact, sponsor, birthplace, purpose, collection/submission
+place and application date fields are included. Legacy requests without forms
+keep their previous keys. Unmapped catalog values stay null, with raw OCR
+available in debug; ambiguous day/month dates retain both valid alternatives.
+Unreadable identity does not create a person. Separate forms are merged only
+when the existing exact passport or normalized name + birth date rule uniquely
+matches; uncertain matches stay separate for review.
+
+The `/debug` endpoint adds `visa_form_results`: detected field boxes, padded
+crop boxes, crop JPEG previews (configurable), OCR text/tokens in page
+coordinates, normalized values, mapping status and missing-field warnings.
+`multi_source_output` is the final merged result; `extraction` and
+`compact_model_output` remain the note model's diagnostics.
+`visa_form_processing` includes YOLO/crop/OCR durations and start/end timestamps.
+`timings` includes branch intervals, `visa_form_ms`, final join wait and status.
+Parallel durations overlap and must not be summed as total request time.
+Form failures/timeouts retain successful note/passport results with warnings.
+`PRODUCTION_VISA_FORM_TIMEOUT_SECONDS` defaults to 120 seconds from job admission;
+the existing MRZ timeout remains 5 seconds. Jobs use bounded admission and a
+small expiring result cache; they never write to the annotation database.

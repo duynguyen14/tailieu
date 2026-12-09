@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.teacher_extraction import CompactDocumentExtraction
+from app.schemas.visa_form_reading import VisaFormPageReading
 
 
 class ProductionModelStatus(BaseModel):
@@ -44,6 +45,10 @@ class ProductionTiming(BaseModel):
     passport_mrz_ms: float = Field(default=0.0, ge=0.0)
     passport_mrz_status: str = "NOT_REQUESTED"
     extraction_ms: float = Field(ge=0.0)
+    visa_form_ms: float = Field(default=0.0, ge=0.0)
+    visa_form_wait_ms: float = Field(default=0.0, ge=0.0)
+    visa_form_status: str = "NOT_REQUESTED"
+    branch_intervals_ms: dict[str, list[float]] = Field(default_factory=dict)
     total_ms: float = Field(ge=0.0)
 
 
@@ -113,6 +118,9 @@ class ProductionOcrResponse(BaseModel):
     page_count: int = Field(ge=1)
     reconstructed_text: str
     passport_results: list[PassportMrzPageResult] = Field(default_factory=list)
+    visa_form_job_id: str | None = None
+    visa_form_status: str = "NOT_REQUESTED"
+    branch_intervals_ms: dict[str, list[float]] = Field(default_factory=dict)
     pages: list[ProductionPageResult]
     timings: ProductionOcrTiming
     warnings: list[str] = Field(default_factory=list)
@@ -193,6 +201,16 @@ class MultiValueBusinessApplicant(BaseModel):
     number_of_entries: list[str | None] = Field(default_factory=_null_value_list)
     entry_date: list[str | None] = Field(default_factory=_null_value_list)
     exit_date: list[str | None] = Field(default_factory=_null_value_list)
+    place_of_birth: list[str | None] | None = None
+    contact_address: list[str | None] | None = None
+    contact_phone: list[str | None] | None = None
+    contact_email: list[str | None] | None = None
+    sponsor_name: list[str | None] | None = None
+    sponsor_phone: list[str | None] | None = None
+    submission_place: list[str | None] | None = None
+    collection_place: list[str | None] | None = None
+    purpose_of_entry: list[str | None] | None = None
+    application_date: list[str | None] | None = None
 
 
 class MultiValueBusinessOutput(BaseModel):
@@ -213,8 +231,9 @@ class ProductionExtractionResponse(BaseModel):
     catalog_mapping: ProductionCatalogMappingReport | None = None
     multi_source_output: MultiValueBusinessOutput | None = None
     passport_results: list[PassportMrzPageResult] = Field(default_factory=list)
+    visa_form_results: list[VisaFormPageReading] = Field(default_factory=list)
+    visa_form_processing: dict[str, float] = Field(default_factory=dict)
     reconstructed_text: str | None = None
     pages: list[ProductionPageResult]
     timings: ProductionTiming
     warnings: list[str] = Field(default_factory=list)
-

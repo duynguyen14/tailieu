@@ -19,6 +19,7 @@ from app.schemas.production_extraction import (
     ProductionReadinessResponse,
 )
 from app.services.exceptions import DocumentValidationError, ProductionExtractionError
+from app.services.multi_source_aggregation import APPLICANT_FIELDS
 from app.services.production_extraction import ProductionExtractionService
 
 router = APIRouter(prefix="/document-extractions", tags=["production-extraction"])
@@ -136,9 +137,7 @@ async def _extract_pdf_bytes_and_filename(
                     while chunk := upload.file.read(1024 * 1024):
                         total += len(chunk)
                         if total > max_bytes:
-                            raise DocumentValidationError(
-                                f"File exceeds the {max_mb} MB limit."
-                            )
+                            raise DocumentValidationError(f"File exceeds the {max_mb} MB limit.")
                         chunks.append(chunk)
                     raw_bytes = b"".join(chunks)
                     if not raw_bytes:
@@ -213,9 +212,7 @@ async def _run_extraction_pipeline(request: Request) -> ProductionExtractionResp
         if not pdf_bytes:
             raise DocumentValidationError("The uploaded file is empty.")
         if not pdf_bytes.startswith(b"%PDF-"):
-            raise DocumentValidationError(
-                "The uploaded file does not have a PDF signature."
-            )
+            raise DocumentValidationError("The uploaded file does not have a PDF signature.")
         sha256 = hashlib.sha256(pdf_bytes).hexdigest()
         with tempfile.TemporaryDirectory(prefix="production-upload-") as temp_dir:
             pdf_path = Path(temp_dir) / "input.pdf"
@@ -236,7 +233,7 @@ async def _run_extraction_pipeline(request: Request) -> ProductionExtractionResp
         raise HTTPException(status_code=code, detail=str(exc)) from exc
 
 
-@router.post("", response_model=MultiValueBusinessOutput)
+@router.post("", response_model=MultiValueBusinessOutput, response_model_exclude_none=True)
 async def create_document_extraction(
     request: Request,
 ) -> MultiValueBusinessOutput | Response:
@@ -252,10 +249,7 @@ async def create_document_extraction(
             ),
             applicants=[
                 MultiValueBusinessApplicant(
-                    **{
-                        field: [getattr(item, field)]
-                        for field in MultiValueBusinessApplicant.model_fields
-                    }
+                    **{field: [getattr(item, field, None)] for field in APPLICANT_FIELDS.values()}
                 )
                 for item in result.extraction.applicants
             ],
@@ -270,5 +264,3 @@ async def create_document_extraction_debug(
     if not _verify_api_key(request):
         return Response(status_code=status.HTTP_401_UNAUTHORIZED)
     return await _run_extraction_pipeline(request)
-
-
