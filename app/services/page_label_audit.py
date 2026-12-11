@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select, true, update
+from sqlalchemy import and_, case, func, or_, select, true, update
 from sqlalchemy.orm import selectinload
 
 from app.db.database import Database
@@ -26,6 +26,12 @@ TARGET_LABELS = (
     AnnotationLabel.DIPLOMATIC_NOTE.value,
     AnnotationLabel.APPLICANT_TABLE.value,
     AnnotationLabel.APPLICANT_LIST.value,
+)
+
+HIGH_PRIORITY_AUDIT_LABELS = (
+    AnnotationLabel.OTHER.value,
+    AnnotationLabel.PASSPORT_FRONT.value,
+    AnnotationLabel.VISA_STICKER.value,
 )
 
 
@@ -58,6 +64,10 @@ class PageLabelAuditService:
         with self._database.session() as session:
             self._seed_pending_candidates(session)
             stats = self._statistics(session)
+            priority_expr = case(
+                (PageLabelAudit.original_label.in_(HIGH_PRIORITY_AUDIT_LABELS), 0),
+                else_=1,
+            )
             document_id = session.scalar(
                 select(AnnotationPage.document_id)
                 .join(PageLabelAudit, PageLabelAudit.page_id == AnnotationPage.id)
@@ -70,6 +80,7 @@ class PageLabelAuditService:
                     PageLabelAudit.audit_status == "PENDING",
                 )
                 .order_by(
+                    priority_expr.asc(),
                     AnnotationDocument.created_at.asc(),
                     AnnotationPage.page_index.asc(),
                 )

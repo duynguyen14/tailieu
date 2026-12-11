@@ -61,6 +61,11 @@ LABELS = [
         description="Trang hoặc mặt trước của hộ chiếu.",
     ),
     LabelDefinition(
+        code="DIPLOMATIC_ID_CARD",
+        display_name="Chứng minh thư ngoại giao",
+        description="Thẻ hoặc chứng minh thư ngoại giao, công vụ, lãnh sự.",
+    ),
+    LabelDefinition(
         code="VISA_STICKER",
         display_name="Thị thực dán trên hộ chiếu",
         description="Trang hộ chiếu có tem hoặc nhãn thị thực được dán.",

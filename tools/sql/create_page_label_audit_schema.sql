@@ -43,13 +43,13 @@ BEGIN
             (original_label IN
                 (N'DIPLOMATIC_NOTE', N'APPLICANT_TABLE', N'APPLICANT_LIST',
                  N'VISA_APPLICATION_FORM', N'TEMPORARY_RESIDENCE_EXTENSION_FORM',
-                 N'PASSPORT_FRONT', N'VISA_STICKER',
+                 N'PASSPORT_FRONT', N'DIPLOMATIC_ID_CARD', N'VISA_STICKER',
                  N'VISA_REQUEST_OFFICIAL_LETTER', N'OTHER')),
         CONSTRAINT CK_page_label_audit_final_label CHECK
             (audited_label IS NULL OR audited_label IN
                 (N'DIPLOMATIC_NOTE', N'APPLICANT_TABLE', N'APPLICANT_LIST',
                  N'VISA_APPLICATION_FORM', N'TEMPORARY_RESIDENCE_EXTENSION_FORM',
-                 N'PASSPORT_FRONT', N'VISA_STICKER',
+                 N'PASSPORT_FRONT', N'DIPLOMATIC_ID_CARD', N'VISA_STICKER',
                  N'VISA_REQUEST_OFFICIAL_LETTER', N'OTHER')),
         CONSTRAINT CK_page_label_audit_reviewed_fields CHECK
             ((audit_status = N'PENDING' AND audited_label IS NULL)
