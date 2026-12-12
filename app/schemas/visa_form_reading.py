@@ -58,6 +58,10 @@ class VisaFormFieldValue(BaseModel):
 
 class VisaFormCompactPage(BaseModel):
     page_number: int
+    page_type: str = "VISA_APPLICATION_FORM"
+    classification_confidence: float = 0.0
+    rotation_angle: int = 0
+    is_visa_form: bool = True
     page_width: int
     page_height: int
     fields: dict[str, VisaFormFieldValue] = Field(default_factory=dict)
@@ -67,5 +71,6 @@ class VisaFormCompactPage(BaseModel):
 class VisaFormExtractionResponse(BaseModel):
     filename: str
     page_count: int
+    visa_form_page_count: int = 0
     elapsed_ms: float
     pages: list[VisaFormCompactPage] = Field(default_factory=list)
