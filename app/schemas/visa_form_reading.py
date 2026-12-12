@@ -46,3 +46,26 @@ class VisaFormReadResponse(BaseModel):
 class VisaFormJob(BaseModel):
     job_id: str
     request_id: str
+
+
+class VisaFormFieldValue(BaseModel):
+    value: str | None = None
+    raw_text: str = ""
+    confidence: float = 0.0
+    detector_confidence: float = 0.0
+    bbox: list[int] = Field(default_factory=list)
+
+
+class VisaFormCompactPage(BaseModel):
+    page_number: int
+    page_width: int
+    page_height: int
+    fields: dict[str, VisaFormFieldValue] = Field(default_factory=dict)
+    missing_fields: list[str] = Field(default_factory=list)
+
+
+class VisaFormExtractionResponse(BaseModel):
+    filename: str
+    page_count: int
+    elapsed_ms: float
+    pages: list[VisaFormCompactPage] = Field(default_factory=list)
