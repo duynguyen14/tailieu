@@ -49,9 +49,12 @@ def _make_fake_client(page_type: str, rotation_angle: int = 0, call_log: list[st
                         "pages": [
                             {
                                 "page_number": 1,
-                                "page_type": page_type,
-                                "classification_confidence": 0.985,
+                                "predicted_type": page_type,
+                                "confidence": 0.985,
                                 "rotation_angle": rotation_angle,
+                                "width": 440 if rotation_angle in (90, 270) else 320,
+                                "height": 320 if rotation_angle in (90, 270) else 440,
+                                "image_base64": base64.b64encode(_sample_png_bytes(440, 320)).decode("ascii"),
                             }
                         ]
                     },
